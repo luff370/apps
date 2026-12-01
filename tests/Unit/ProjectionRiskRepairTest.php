@@ -269,6 +269,26 @@ class ProjectionRiskRepairTest extends TestCase
         $this->assertSame(55, (int) $log->fresh()->risk_score);
     }
 
+    public function test_proxy_only_history_without_a_hard_limit_is_released_but_other_evidence_is_preserved(): void
+    {
+        [$proxy, $proxyLog] = $this->fixture('proxy-only', ['proxy']);
+        $proxyLog->update(['probe_json' => ['has_proxy' => true]]);
+        [$hiddenRisk, $otherLog] = $this->fixture('proxy-with-hidden-risk', ['proxy']);
+        $otherLog->update(['probe_json' => ['has_proxy' => true, 'is_emulator' => true]]);
+        [$listed, $listLog] = $this->fixture('proxy-with-manual-policy', ['proxy']);
+        $listLog->update(['probe_json' => ['has_proxy' => true]]);
+        DB::table('risk_lists')->insert(['app_id' => 1, 'status' => 1, 'target_type' => 'device_identity',
+            'target_value' => 'proxy-with-manual-policy', 'decision' => 'block']);
+
+        $report = app(\App\Services\Risk\ProjectionRiskRepair::class)->run(true, 0, 0, 200, 10, true);
+
+        $this->assertSame(1, $report['released']);
+        $this->assertSame('released', DB::table('risk_scopes')->find($proxy)->state);
+        $this->assertSame('active', DB::table('risk_scopes')->find($hiddenRisk)->state);
+        $this->assertSame('active', DB::table('risk_scopes')->find($listed)->state);
+        $this->assertSame(70, (int) $proxyLog->fresh()->risk_score);
+    }
+
     public function test_mixed_history_keeps_emulator_in_the_list_and_uses_the_recalculated_score(): void
     {
         [$id, $log] = $this->fixture('emulated', ['emulator', 'sensor_static', 'env_blocks_ads']);

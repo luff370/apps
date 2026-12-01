@@ -113,6 +113,26 @@ class RiskIntegrationCompletionTest extends TestCase
         $this->assertSame(['native_probe_protocol_mismatch'], $log->fresh()->risk_reasons);
     }
 
+    public function test_inherited_restriction_does_not_inflate_the_probe_or_create_a_proxy_only_scope(): void
+    {
+        $existing = $this->collect();
+        $ledger = app(RiskLedgerService::class);
+        foreach (['proxy' => 10, 'touch_biometrics_synthetic' => 30] as $code => $score) {
+            $raw = ['score' => $score, 'reasons' => [$code], 'compliance_mode' => 0, 'ad_switch' => 1];
+            $log = RiskProbeLog::query()->create(['app_id' => 1, 'status' => 'ok', 'risk_score' => 80, 'risk_reasons' => [$code],
+                'compliance_mode' => 1, 'ad_switch' => 0, 'user_uuid' => 'device-a', 'client_ip' => '192.0.2.2',
+                'probe_json' => ['_risk_basis' => ['decision' => $raw]]]);
+            $ledger->applyLog($log);
+            $this->assertSame(80, (int) $log->fresh()->risk_score);
+            $this->assertSame($code === 'proxy' ? 0 : 1, DB::table('risk_scopes')->where('ip', '192.0.2.2')->count());
+        }
+
+        $scope = DB::table('risk_scopes')->where('ip', '192.0.2.2')->first();
+        $this->assertSame(30, $scope->risk_score);
+        $this->assertSame('verify', $scope->decision);
+        $this->assertSame('block', DB::table('risk_scopes')->find($existing->id)->decision);
+    }
+
     public function test_zero_score_probe_with_a_manual_block_does_not_create_a_scored_dossier(): void
     {
         $log = RiskProbeLog::query()->create([

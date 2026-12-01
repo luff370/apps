@@ -12,7 +12,7 @@ class RepairProjectionRisk extends Command
 {
     protected $signature = 'app:risk-repair-projection
         {--paused-signals : 核对暂停计分标签的历史处置}
-        {--apply-paused : 直接分批修正全部暂停计分标签的历史处置}
+        {--apply-paused : 直接分批修正停计分或单一低分信号的历史误收录}
         {--apply : 执行修正，默认仅预览}
         {--all : 自动分批处理至固定的历史范围末尾}
         {--ip= : 只检查指定 IP}

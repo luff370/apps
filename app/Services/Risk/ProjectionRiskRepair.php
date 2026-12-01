@@ -106,12 +106,30 @@ class ProjectionRiskRepair
                         });
                 });
                 if ($paused) {
+                    $weakCodes = $this->weakStandaloneCodes();
+                    if ($weakCodes !== []) {
+                        $q->orWhere(function ($weak) use ($weakCodes) {
+                            $weak->whereJsonLength('reason_codes', 1)->where(function ($reasons) use ($weakCodes) {
+                                foreach ($weakCodes as $code) {
+                                    $reasons->orWhere('reason_codes', 'like', '%"'.$code.'"%');
+                                }
+                            });
+                        });
+                    }
                     $q->orWhereExists(function ($evidence) use ($codes) {
                         $evidence->selectRaw('1')->from('risk_reason_evidence')->whereColumn('risk_reason_evidence.scope_id', 'risk_scopes.id')
                             ->whereIn('code', $codes);
                     });
                 }
             });
+    }
+
+    private function weakStandaloneCodes(): array
+    {
+        $adThreshold = (int) config('api_obfuscation.device_env.ad_block_score_threshold', 40);
+        $complianceThreshold = (int) config('api_obfuscation.device_env.compliance_score_threshold', 60);
+
+        return array_keys(array_filter(DeviceEnvRiskService::SCORE_WEIGHTS, fn (int $score) => DeviceEnvRiskView::decision($score, (int) ($score >= $complianceThreshold), (int) ($score < $adThreshold)) === 'pass'));
     }
 
     public function run(bool $apply, int $after, int $until, int $limit, int $seconds, bool $paused = false, ?string $ip = null): array
@@ -284,9 +302,14 @@ class ProjectionRiskRepair
         if (! $scope || $scope->state !== 'active') {
             return $skip('not_active');
         }
-        $allowed = $paused ? array_merge(DeviceEnvRiskService::PAUSED_SCORE_REASONS, ['screen_projection']) : self::ALLOWED;
         // Read raw persisted codes, never the display normalizer which hides retired signals.
         $codes = self::codes($scope->reason_codes);
+        $allowed = $paused ? array_merge(DeviceEnvRiskService::PAUSED_SCORE_REASONS, ['screen_projection']) : self::ALLOWED;
+        $remaining = array_values(array_diff($codes, $allowed));
+        $weakOnly = $paused && count($remaining) === 1 && in_array($remaining[0], $this->weakStandaloneCodes(), true) ? $remaining[0] : null;
+        if ($weakOnly !== null) {
+            $allowed[] = $weakOnly;
+        }
         $evidenceCodes = DB::table('risk_reason_evidence')->where('scope_id', $scope->id)->pluck('code')->all();
         if (array_diff(array_merge($codes, $evidenceCodes), $allowed) || (! $paused && (int) $scope->risk_score > 70)) {
             return $skip('other_risk');
@@ -326,17 +349,19 @@ class ProjectionRiskRepair
             return $skip('source_missing');
         }
         $retired = $paused ? DeviceEnvRiskService::PAUSED_SCORE_REASONS : ['screen_projection'];
-        $hasRetiredSignal = false;
+        $hasCorrectableEvidence = false;
         foreach ($logs as $log) {
+            $current = $paused ? $this->pausedPassDecision($log, $allowed) : self::correctedDecision($log);
             if ((int) $log->app_id !== (int) $scope->app_id || \App\Support\Services\DeviceEnvRiskView::identityFromLog($log) !== $scope->device_identity
-                || \App\Services\Risk\Ledger\IpNormalizer::normalize($log->client_ip) !== $scope->ip || ($paused ? ! $this->pausedLogPasses($log, $allowed) : self::correctedDecision($log) === null)) {
+                || IpNormalizer::normalize($log->client_ip) !== $scope->ip || $current === null) {
                 return $skip('source_has_other_or_unknown_risk');
             }
-            $hasRetiredSignal = $hasRetiredSignal || array_intersect($retired, array_merge(
+            $hasCorrectableEvidence = $hasCorrectableEvidence || array_intersect($retired, array_merge(
                 self::codes($log->risk_reasons), self::codes($log->probe_json['_risk_basis']['decision']['reasons'] ?? [])
-            )) !== [] || ($paused && in_array(DeviceEnvRiskService::PROTOCOL_MISMATCH, $log->validation_errors ?? [], true));
+            )) !== [] || ($paused && in_array(DeviceEnvRiskService::PROTOCOL_MISMATCH, $log->validation_errors ?? [], true))
+                || ($weakOnly !== null && in_array($weakOnly, $current['reasons'], true));
         }
-        if (! $hasRetiredSignal) {
+        if (! $hasCorrectableEvidence) {
             return $skip('retired_signal_not_proven');
         }
 
@@ -347,19 +372,19 @@ class ProjectionRiskRepair
             ]];
     }
 
-    private function pausedLogPasses(RiskProbeLog $log, array $allowed): bool
+    private function pausedPassDecision(RiskProbeLog $log, array $allowed): ?array
     {
         $probe = $log->probe_json;
         if ($log->status !== 'ok' || ! is_array($probe) || $probe === []
             || array_diff(self::codes($log->risk_reasons), $allowed)
             || array_diff(self::codes($probe['_risk_basis']['decision']['reasons'] ?? []), $allowed)) {
-            return false;
+            return null;
         }
 
         $decision = app(DeviceEnvRiskService::class)->reassessProbe($probe, $log->validation_errors ?? []);
 
         return ! array_diff($decision['reasons'], $allowed)
-            && \App\Support\Services\DeviceEnvRiskView::decision($decision['score'], $decision['compliance_mode'], $decision['ad_switch']) === 'pass';
+            && DeviceEnvRiskView::decision($decision['score'], $decision['compliance_mode'], $decision['ad_switch']) === 'pass' ? $decision : null;
     }
 
     private function listed(object $scope): bool

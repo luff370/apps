@@ -200,12 +200,17 @@ class RiskLedgerService
                 app(RiskReviewEvidence::class)->observe((int) $log->app_id, $device, (string) $log->app_version, (string) $log->market_channel, $occurredAt);
             }
             // Admission needs a current score-bearing signal, independently of inherited policy and manual lists.
-            $risky = in_array($decision, ['verify', 'limit', 'block'], true) && (int) $raw['score'] > 0
+            $probeDecision = DeviceEnvRiskView::decision((int) $raw['score'], (int) ($raw['compliance_mode'] ?? 0), (int) ($raw['ad_switch'] ?? 1));
+            $risky = $decision !== 'pass' && $probeDecision !== 'pass' && (int) $raw['score'] > 0
                 && array_intersect($raw['reasons'] ?? [], array_keys(DeviceEnvRiskService::SCORE_WEIGHTS));
             if ($risky && $coverage !== 'visit') {
                 $this->recordAccess('probe:'.$logId, (int) $log->app_id, $device, $probe['_user_id'] ?? null, $ip, (string) $log->app_version, (string) $log->market_channel, 'guard', $decision, $occurredAt, $occurredAt);
             }
             if ($risky && $ip !== '' && $device !== '') {
+                if (($probe['_review_match'] ?? '') !== 'observation') {
+                    $log->risk_score = (int) $raw['score'];
+                    $decision = $probeDecision;
+                }
                 $this->intake($log, $ip, $device, $decision, $occurredAt, $deferDossier);
             } elseif ($ip !== '') {
                 if ($coverage === 'visit') {
