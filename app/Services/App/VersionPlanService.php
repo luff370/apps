@@ -65,7 +65,22 @@ class VersionPlanService extends Service
                 ->orWhereHas('tasks', fn($tasks) => $tasks->where('version', 'like', "%{$keyword}%")));
         }
 
-        $page = $query->orderByDesc('updated_at')->orderByDesc('id')
+        // 同一显示状态和优先级的旧数据也按相同顺序排列。
+        $page = $query
+            ->orderByRaw("CASE
+                WHEN status = '审核中' THEN 0
+                WHEN status IN ('待上架', '部分完成') THEN 1
+                WHEN status IN ('暂停', '已取消') THEN 3
+                WHEN status IN ('已上架', '已完成') THEN 4
+                ELSE 2
+            END")
+            ->orderByRaw("CASE UPPER(TRIM(priority))
+                WHEN 'P1' THEN 1
+                WHEN 'P3' THEN 3
+                WHEN 'P4' THEN 4
+                ELSE 2
+            END")
+            ->orderByDesc('updated_at')->orderByDesc('id')
             ->paginate(min(100, max(1, (int)($filters['limit'] ?? 20))), ['*'], 'page', max(1, (int)($filters['page'] ?? 1)));
 
         return [

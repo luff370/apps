@@ -40,6 +40,13 @@ class VersionPlanAuditCacheTest extends TestCase
             $table->string('package_name')->default('');
             $table->text('markets')->nullable();
         });
+        Schema::create('system_admin', function (Blueprint $table) {
+            $table->id();
+            $table->string('account');
+            $table->string('real_name');
+            $table->boolean('is_del')->default(false);
+            $table->boolean('status')->default(true);
+        });
         Schema::create('risk_review_history', function (Blueprint $table) {
             $table->id();
             $table->integer('app_id');
@@ -207,13 +214,6 @@ class VersionPlanAuditCacheTest extends TestCase
         ]);
         $migration->up();
 
-        Schema::create('system_admin', function (Blueprint $table) {
-            $table->id();
-            $table->string('account');
-            $table->string('real_name');
-            $table->boolean('is_del')->default(false);
-            $table->boolean('status')->default(true);
-        });
         DB::table('system_admin')->insert([
             ['id' => 5, 'account' => 'zhang', 'real_name' => '张三'],
             ['id' => 6, 'account' => 'li', 'real_name' => '李四'],
@@ -266,6 +266,31 @@ class VersionPlanAuditCacheTest extends TestCase
             [$other->id, $operation->id],
             array_column($service->listTasks(['owner' => '6'], $admin)['list'], 'id')
         );
+    }
+
+    public function test_task_list_sorts_status_then_priority_then_updated_time_before_pagination(): void
+    {
+        DB::table('system_apps')->insert(['id' => 1]);
+        foreach ([
+            [1, '开发中', 'P1', '2026-12-01 13:00:00'],
+            [2, '待上架', 'P1', '2026-12-01 12:00:00'],
+            [3, '审核中', 'P2', '2026-12-01 11:00:00'],
+            [4, '审核中', 'P1', '2026-12-01 09:00:00'],
+            [5, '审核中', ' P1 ', '2026-12-01 10:00:00'],
+            [6, '暂停', 'P1', '2026-12-01 14:00:00'],
+            [7, '已上架', 'P1', '2026-12-01 15:00:00'],
+            [8, '部分完成', 'P1', '2026-12-01 12:00:00'],
+        ] as [$id, $status, $priority, $updatedAt]) {
+            DB::table('app_version_plans')->insert([
+                'id' => $id, 'app_id' => 1, 'title' => "计划 {$id}", 'version' => '1.0',
+                'status' => $status, 'priority' => $priority, 'updated_at' => $updatedAt,
+            ]);
+        }
+
+        $service = app(VersionPlanService::class);
+        $filters = ['owner' => 'all', 'limit' => 4, 'hide_listed' => false];
+        $this->assertSame([5, 4, 3, 8], array_column($service->listTasks($filters, [])['list'], 'id'));
+        $this->assertSame([2, 1, 6, 7], array_column($service->listTasks($filters + ['page' => 2], [])['list'], 'id'));
     }
 
     public function test_status_changes_invalidate_a_warmed_cache_in_both_directions(): void
