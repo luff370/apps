@@ -38,6 +38,9 @@ class AuthService extends Service
             ->first();
         if ($thirdUser) {
             $boundUser = $thirdUser->user;
+            if ($boundUser && $boundUser->is_del) {
+                throw new AuthException('该账号已注销，如需使用请联系客服');
+            }
             if ($boundUser && $boundUser->isLocked()) {
                 throw new AuthException(User::LOCKED_MESSAGE);
             }
@@ -47,6 +50,9 @@ class AuthService extends Service
         }
 
         $userInfo = User::query()->where('app_id', $appId)->where('uuid', $uuid)->first();
+        if ($userInfo && $userInfo->is_del) {
+            throw new AuthException('该账号已注销，如需使用请联系客服');
+        }
         if ($userInfo && $userInfo->isLocked()) {
             throw new AuthException(User::LOCKED_MESSAGE);
         }
