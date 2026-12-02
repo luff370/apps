@@ -11,7 +11,9 @@ namespace App\Models;
  *
  * @property int $id
  * @property string $title
- * @property int $pay_app_id
+ * @property string $pay_app_id
+ * @property string|null $app_secret
+ * @property string|null $mini_original_id
  * @property string $app_id
  * @property string $mch_id
  * @property string $pay_type
@@ -33,8 +35,14 @@ class AppPayment extends Model
     protected $casts = [
     ];
 
+    protected $hidden = [
+        'app_secret',
+    ];
+
     protected $fillable = [
         'pay_app_id',
+        'app_secret',
+        'mini_original_id',
         'app_id',
         'mch_id',
         'pay_type',
@@ -63,6 +71,9 @@ class AppPayment extends Model
 
     const PayTypeH5 = 'h5';
     const PayTypeMini = 'mini';
+
+    /** App 拉起小程序后进入的支付页，query 由客户端拼 order_no。 */
+    const MiniPayPath = 'pages/pay/index';
     const PayTypeApp = 'app';
     const PayTypeContact = 'contact';
 

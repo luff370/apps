@@ -41,6 +41,8 @@ class PaymentController extends Controller
             ['app_id', 0],
             ['mch_id', ''],
             ['pay_app_id', ''],
+            ['app_secret', ''],
+            ['mini_original_id', ''],
             ['pay_channel', ''],
             ['pay_type', ''],
             ['return_url', ''],
@@ -60,6 +62,23 @@ class PaymentController extends Controller
         if ($data['pay_channel'] == AppPayment::PayChannelAlipay){
             $data['pay_app_id'] = $data['mch_id'];
         }
+        if ($data['pay_channel'] == AppPayment::PayChannelWechat && $data['pay_type'] == AppPayment::PayTypeMini) {
+            if (trim((string) $data['pay_app_id']) === '') {
+                return $this->fail('请填写小程序 AppID');
+            }
+            if (empty($data['id']) && trim((string) $data['app_secret']) === '') {
+                return $this->fail('请填写小程序 AppSecret');
+            }
+            if (empty($data['id']) && trim((string) $data['mini_original_id']) === '') {
+                return $this->fail('请填写小程序原始ID');
+            }
+        }
+        if (trim((string) $data['app_secret']) === '') {
+            unset($data['app_secret']);
+        }
+        if (trim((string) $data['mini_original_id']) === '') {
+            unset($data['mini_original_id']);
+        }
 
         $this->service->save($data);
 
@@ -69,6 +88,9 @@ class PaymentController extends Controller
     public function show($id)
     {
         $data = $this->service->getRow($id);
+        if ($data) {
+            $data->makeVisible(['app_secret']);
+        }
 
         return $this->success($data);
     }
@@ -120,6 +142,8 @@ class PaymentController extends Controller
             [
                 'app_id' => $info['app_id'],
                 'pay_app_id' => $info['pay_app_id'],
+                'app_secret' => $info['app_secret'],
+                'mini_original_id' => $info['mini_original_id'],
                 'mch_id' => $info['mch_id'],
                 'pay_type' => $info['pay_type'],
                 'pay_channel' => $info['pay_channel'],

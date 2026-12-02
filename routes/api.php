@@ -21,6 +21,8 @@ Route::prefix('payment')->group(function (\Illuminate\Routing\Router $route) {
     $route->post('/alipay/{id}/notify', 'PayCallbackController@alipayNotify');
     $route->post('/apple/notify', 'PayCallbackController@appleNotify');
     $route->get('/return', 'PaymentController@payReturn');
+    // 小程序内下单：wx.login 的 code 换 openid 后走 JSAPI，不走 App 的 Device-Env 和登录态。
+    $route->post('/mini/prepay', 'PaymentController@miniPrepay');
 });
 
 // 用户行为上报是独立 JSON 协议，不读取 Device-Env。

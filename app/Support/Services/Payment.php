@@ -193,6 +193,24 @@ class Payment
         return Pay::wechat($payConfig);
     }
 
+    /**
+     * @throws ApiException
+     */
+    public static function getWechatClient(AppPayment $paymentInfo, string $orderNo = ''): \Yansongda\Pay\Provider\Wechat
+    {
+        if (!$paymentInfo->relationLoaded('payment')) {
+            $paymentInfo->load('payment');
+        }
+        if (empty($paymentInfo->payment)) {
+            throw new ApiException('微信配置信息获取失败');
+        }
+
+        $payConfig = config('pay');
+        $payConfig['wechat']['default'] = self::tidyWechatConfig($paymentInfo, $orderNo);
+
+        return Pay::wechat($payConfig);
+    }
+
     public static function getPayUrl($channel, $payType, $appId)
     {
         return AppPayment::query()

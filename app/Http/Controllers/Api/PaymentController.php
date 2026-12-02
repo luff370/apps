@@ -8,6 +8,7 @@ use App\Services\App\AppPayContactService;
 use Illuminate\Http\Request;
 use App\Exceptions\ApiException;
 use App\Support\Services\Payment;
+use App\Support\Services\WechatMiniSession;
 use App\Services\Order\PaymentService;
 use Illuminate\Support\Facades\Log;
 use Psr\Http\Message\ResponseInterface;
@@ -49,6 +50,7 @@ class PaymentController extends Controller
                 'pay_channel',
                 'pay_type',
                 'pay_app_id',
+                'mini_original_id',
                 'mch_id',
             ]);
 
@@ -64,7 +66,7 @@ class PaymentController extends Controller
             }
             $seen[$key] = true;
 
-            $list[] = [
+            $item = [
                 'pay_channel' => $payment->pay_channel,
                 'pay_channel_name' => $channelsMap[$payment->pay_channel] ?? '',
                 'pay_type' => $payment->pay_type,
@@ -72,6 +74,11 @@ class PaymentController extends Controller
                 // 支付配置所需的关键字段（前端/下单接口可按需使用）
                 'pay_app_id' => $payment->pay_app_id,
             ];
+            if ($payment->pay_type === AppPayment::PayTypeMini) {
+                $item['mini_original_id'] = (string) $payment->mini_original_id;
+                $item['mini_path'] = AppPayment::MiniPayPath;
+            }
+            $list[] = $item;
         }
 
         return $this->success($list);
@@ -161,11 +168,13 @@ class PaymentController extends Controller
                                 'currency' => 'CNY',
                             ],
                         ];
-                        $payClient = Payment::getWechatClientByType($order['app_id'], $payType, $orderNo);
                         switch ($payType) {
                             case Payment::PAY_TYPE_APP:
+                                $payClient = Payment::getWechatClientByType($order['app_id'], $payType, $orderNo);
+
                                 return $this->callWechatPay($payClient, 'app', $payParams);
                             case Payment::PAY_TYPE_H5:
+                                $payClient = Payment::getWechatClientByType($order['app_id'], $payType, $orderNo);
                                 $payDomain = rtrim(
                                     Payment::getPayUrl(Payment::PAY_CHANNEL_WX, $payType, $order['app_id'])
                                         ?: config('app.url'),
@@ -193,11 +202,7 @@ class PaymentController extends Controller
                                     'pay_domain' => $payDomain,
                                 ]);
                             case Payment::PAY_TYPE_MINI:
-                                $payParams['payer'] = [
-                                    'openid' => '123fsdf234',
-                                ];
-
-                                return $this->callWechatPay($payClient, 'mini', $payParams);
+                                return $this->payByWechatMini($order, (string) $request->get('code', ''));
                         }
 
                         return $this->fail('未开通的微信支付类型：' . $payType);
@@ -253,6 +258,185 @@ class PaymentController extends Controller
         $body = $paymentService->orderPay($orderNo, $orderType, $payChannel, $payType);
 
         return view('payment.h5', compact('body'));
+    }
+
+    /**
+     * 小程序内预下单。App 拉起小程序后，由小程序拿 wx.login 的 code 调用。
+     *
+     * @throws ApiException
+     */
+    public function miniPrepay(Request $request)
+    {
+        $orderNo = trim((string) $request->get('order_no', ''));
+        $code = (string) $request->get('code', '');
+        Log::info('微信小程序支付请求', [
+            'order_no' => $orderNo,
+            'code_len' => strlen(trim($code)),
+            'ip' => $request->ip(),
+        ]);
+
+        $order = MemberOrder::query()->where('order_no', $orderNo)->first();
+        if (!$order) {
+            Log::warning('微信小程序支付订单不存在', ['order_no' => $orderNo]);
+            throw new ApiException('订单不存在,请确认订单号是否正确');
+        }
+        if ($order['pay_status'] == MemberOrder::PAY_STATUS_PAID) {
+            Log::info('微信小程序支付订单已支付', ['order_no' => $orderNo]);
+            throw new ApiException('订单已支付，请勿重复支付');
+        }
+        if ($order['member_price'] < 0.01) {
+            Log::warning('微信小程序支付金额异常', [
+                'order_no' => $orderNo,
+                'amount' => $order['member_price'],
+            ]);
+            throw new ApiException('订单金额不能小于0.01元');
+        }
+
+        return $this->payByWechatMini($order, $code);
+    }
+
+    /**
+     * @throws ApiException
+     */
+    private function payByWechatMini(MemberOrder $order, string $code)
+    {
+        $paymentInfo = AppPayment::query()
+            ->with('payment')
+            ->where('pay_channel', Payment::PAY_CHANNEL_WX)
+            ->where('pay_type', Payment::PAY_TYPE_MINI)
+            ->where('app_id', $order->app_id)
+            ->where('status', true)
+            ->orderByDesc('sort')
+            ->orderByDesc('id')
+            ->first();
+        if (empty($paymentInfo) || empty($paymentInfo->payment)) {
+            Log::warning('微信小程序支付未找到通道', [
+                'order_no' => $order->order_no,
+                'app_id' => $order->app_id,
+            ]);
+            throw new ApiException('微信配置信息获取失败');
+        }
+
+        $miniAppId = trim((string) $paymentInfo->pay_app_id);
+        $secret = trim((string) $paymentInfo->app_secret);
+        $certRelative = (string) ($paymentInfo->payment->mch_public_cert ?? '');
+        $certPath = storage_path() . $certRelative;
+        Log::info('微信小程序支付使用通道', [
+            'order_no' => $order->order_no,
+            'app_id' => $order->app_id,
+            'payment_id' => $paymentInfo->id,
+            'mch_id' => $paymentInfo->mch_id,
+            'mini_app_id' => $miniAppId,
+            'has_secret' => $secret !== '',
+            'has_api_key' => trim((string) ($paymentInfo->payment->api_key ?? '')) !== '',
+            'has_private_key' => trim((string) ($paymentInfo->payment->private_key ?? '')) !== '',
+            'cert' => $certRelative,
+            'cert_exists' => $certRelative !== '' && is_file($certPath),
+        ]);
+        if ($miniAppId === '' || $secret === '') {
+            Log::warning('微信小程序支付缺少 AppID 或 AppSecret', [
+                'order_no' => $order->order_no,
+                'payment_id' => $paymentInfo->id,
+            ]);
+            throw new ApiException('小程序支付未配置 AppID 或 AppSecret');
+        }
+        if (trim((string) ($paymentInfo->payment->api_key ?? '')) === '' || trim((string) ($paymentInfo->payment->private_key ?? '')) === '') {
+            Log::warning('微信小程序支付商户密钥不完整', [
+                'order_no' => $order->order_no,
+                'mch_id' => $paymentInfo->mch_id,
+            ]);
+            throw new ApiException('微信商户密钥未配置');
+        }
+        if ($certRelative === '' || !is_file($certPath)) {
+            Log::warning('微信小程序支付商户证书不存在', [
+                'order_no' => $order->order_no,
+                'mch_id' => $paymentInfo->mch_id,
+                'cert' => $certRelative,
+                'cert_path' => $certPath,
+            ]);
+            throw new ApiException('微信商户证书未配置');
+        }
+
+        try {
+            $openid = WechatMiniSession::openid($miniAppId, $secret, $code);
+        } catch (ApiException $e) {
+            Log::warning('微信小程序支付换openid失败', [
+                'order_no' => $order->order_no,
+                'mini_app_id' => $miniAppId,
+                'message' => $e->getMessage(),
+            ]);
+            throw $e;
+        }
+        Log::info('微信小程序支付已换到openid', [
+            'order_no' => $order->order_no,
+            'openid' => $this->maskOpenid($openid),
+        ]);
+
+        $order->pay_type = Payment::PAY_CHANNEL_WX;
+        $order->pay_source = Payment::PAY_TYPE_MINI;
+        $order->save();
+
+        $payParams = [
+            'out_trade_no' => $order->order_no,
+            'description' => '会员订购',
+            'amount' => [
+                'total' => (int) round((float) $order->member_price * 100),
+                'currency' => 'CNY',
+            ],
+            'payer' => [
+                'openid' => $openid,
+            ],
+        ];
+        $payClient = Payment::getWechatClient($paymentInfo, $order->order_no);
+
+        try {
+            $invoke = $payClient->mini($payParams);
+        } catch (InvalidResponseException $e) {
+            if (!$this->isWechatReentryParameterMismatch($e)) {
+                Log::error('微信小程序支付下单失败', $this->buildWechatPayErrorContext('mini', $payParams, $e));
+
+                throw new ApiException($this->formatWechatPayErrorMessage($e));
+            }
+
+            Log::warning('微信小程序支付参数与首次不一致，关闭后重试', [
+                'order_no' => $order->order_no,
+                'wechat' => $this->extractWechatErrorBody($e),
+            ]);
+            $this->closeWechatOrder($payClient, $order->order_no, Payment::PAY_TYPE_MINI);
+            $invoke = $this->callWechatPay($payClient, 'mini', $payParams);
+        }
+
+        $invokeParams = $invoke instanceof Collection ? $invoke->all() : (array) $invoke;
+        $missing = [];
+        foreach (['timeStamp', 'nonceStr', 'package', 'paySign'] as $field) {
+            if (($invokeParams[$field] ?? '') === '') {
+                $missing[] = $field;
+            }
+        }
+        if ($missing !== []) {
+            Log::error('微信小程序支付返回缺少调起参数', [
+                'order_no' => $order->order_no,
+                'missing' => $missing,
+            ]);
+            throw new ApiException('微信支付下单失败，请稍后重试');
+        }
+        Log::info('微信小程序支付预下单成功', [
+            'order_no' => $order->order_no,
+            'package' => $invokeParams['package'],
+        ]);
+
+        return $this->success([
+            'order_no' => $order->order_no,
+            'amount' => $order->member_price,
+            'pay_channel' => Payment::PAY_CHANNEL_WX,
+            'pay_type' => Payment::PAY_TYPE_MINI,
+            'appId' => (string) ($invokeParams['appId'] ?? $miniAppId),
+            'timeStamp' => (string) $invokeParams['timeStamp'],
+            'nonceStr' => (string) $invokeParams['nonceStr'],
+            'package' => (string) $invokeParams['package'],
+            'signType' => (string) ($invokeParams['signType'] ?? 'RSA'),
+            'paySign' => (string) $invokeParams['paySign'],
+        ]);
     }
 
     /**
@@ -361,6 +545,16 @@ class PaymentController extends Controller
         }
 
         return $context;
+    }
+
+    private function maskOpenid(string $openid): string
+    {
+        $openid = trim($openid);
+        if (strlen($openid) <= 8) {
+            return '***';
+        }
+
+        return substr($openid, 0, 4) . '***' . substr($openid, -4);
     }
 
     private function formatWechatPayErrorMessage(InvalidResponseException $e): string
