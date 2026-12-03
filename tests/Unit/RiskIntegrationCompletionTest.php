@@ -668,6 +668,32 @@ class RiskIntegrationCompletionTest extends TestCase
         $this->assertSame(130, $details['uncapped_score']);
         $this->assertSame(array_slice($items, 0, 2), $details['items']);
         $this->assertFalse($details['recalculated']);
+        $this->assertFalse($details['reference_only']);
+    }
+
+    public function test_dossier_discloses_a_difference_even_when_the_source_contains_a_score_snapshot(): void
+    {
+        $ip = '192.0.2.20';
+        $time = '2026-11-27 12:00:00';
+        $logId = DB::table('risk_probe_logs')->insertGetId(['risk_score' => 30, 'status' => 'ok', 'probe_json' => json_encode([
+            '_risk_basis' => ['decision' => ['score' => 20, 'uncapped_score' => 20, 'score_items' => [
+                ['code' => 'sim_absent_wifi', 'points' => 20],
+            ]]],
+        ])]);
+        $scopeId = DB::table('risk_scopes')->insertGetId([
+            'app_id' => 1, 'ip' => $ip, 'device_identity' => 'd1', 'collected_at' => $time, 'risk_score' => 30,
+            'source_log_id' => $logId, 'reason_codes' => '["sim_absent_wifi"]',
+        ]);
+        DB::table('risk_timeline')->insert(['ip' => $ip, 'scope_id' => $scopeId, 'risk_score' => 30, 'source_log_id' => $logId,
+            'event_type' => 'intake', 'occurred_at' => $time]);
+
+        $details = app(RiskDossierService::class)->scoreDetails(IpNormalizer::idFor($ip));
+
+        $this->assertSame(30, $details['score']);
+        $this->assertSame(20, $details['raw_score']);
+        $this->assertTrue($details['reference_only']);
+        $this->assertFalse($details['recalculated']);
+        $this->assertFalse($details['observation']);
     }
 
     public function test_incremental_sync_publishes_cursor_and_dossier_together_and_is_idempotent(): void

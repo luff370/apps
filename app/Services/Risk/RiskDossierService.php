@@ -78,8 +78,7 @@ class RiskDossierService
             'uncapped_score' => $raw['uncapped_score'] ?? null,
             'items' => array_values(array_filter($raw['score_items'] ?? [], fn ($item) => $item['points'] > 0)),
             'source_log_id' => $log?->id,
-            'reference_only' => $raw !== null && (($recalculated && $raw['score'] !== $score)
-                || ($source === null && (int) $log->risk_score !== $score)),
+            'reference_only' => $raw !== null && (int) $raw['score'] !== $score,
             'observation' => $scope->review_stage === 'observation',
             'recalculated' => $recalculated && $raw !== null,
         ];
