@@ -78,6 +78,13 @@ class Token
             throw new AuthException('登录失效，Token解析失败');
         }
 
+        $userId = (int) $data['user_id'];
+        $revokedAt = (int) cache(self::revokeKey($userId));
+        // 后台注销会记下作废时间。不删缓存里的 token，避免缓存空了之后按 uuid 把会话又建回来。
+        if ($revokedAt > 0 && (int) ($data['ita'] ?? 0) <= $revokedAt) {
+            throw new AuthException('登录失效，请重新登录');
+        }
+
         // token续期
         if (!empty($data['exp']) && $data['exp'] - time() < self::renewal) {
             $data['exp'] = time() + self::ttl;
@@ -85,6 +92,24 @@ class Token
         }
 
         return $data;
+    }
+
+    /**
+     * 作废该用户已经签发的登录态。之后新登录得到的 token 仍然有效。
+     */
+    public static function revokeUser(int $userId): void
+    {
+        if ($userId <= 0) {
+            return;
+        }
+
+        // 现存 token 最长还能再活一个 ttl，作废标记要比它更晚过期，避免旧 token 恢复可用。
+        cache()->put(self::revokeKey($userId), time(), self::ttl);
+    }
+
+    private static function revokeKey(int $userId): string
+    {
+        return 'api-token-revoke:' . $userId;
     }
 
     /**

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin\User;
 
 use Illuminate\Http\Request;
+use App\Support\Utils\Token;
 use App\Services\User\UserServices;
 use App\Http\Controllers\Admin\Controller;
 
@@ -400,6 +401,10 @@ class UserController extends Controller
         }
 
         $this->service->update($id, ['is_del' => $isDel]);
+
+        if ($isDel === 1) {
+            Token::revokeUser($id);
+        }
 
         return $this->success($isDel ? '注销成功' : '恢复成功');
     }

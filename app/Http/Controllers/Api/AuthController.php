@@ -133,6 +133,10 @@ class AuthController extends Controller
             return $this->fail(User::LOCKED_MESSAGE);
         }
 
+        if ($user['is_del'] == 1) {
+            return $this->fail('该账号已注销，如需使用请联系客服');
+        }
+
         $this->bindArchiveUser((int) $user['id']);
 
         // 生成token
