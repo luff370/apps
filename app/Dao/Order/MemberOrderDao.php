@@ -54,6 +54,11 @@ class MemberOrderDao extends BaseDao
             $query->whereIn('market_channel', \App\Models\SystemApp::marketChannelAliases((string) $where['market_channel']));
         }
 
+        $version = trim((string) ($where['version'] ?? ''));
+        if ($version !== '' && $version !== 'all') {
+            $query->where('version', $version);
+        }
+
         if (isset($where['is_repurchase']) && $where['is_repurchase'] !== '') {
             $keepsPayment = function ($order, string $table = '') {
                 $prefix = $table === '' ? '' : $table . '.';

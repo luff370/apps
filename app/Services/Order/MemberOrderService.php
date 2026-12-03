@@ -55,7 +55,7 @@ class MemberOrderService extends Service
             'member_price' => $productInfo['price'],
             'market_channel' => $this->getMarketChannel(),
             'version' => $this->getAppVersion(),
-        ];
+        ] + $this->orderClientLocation();
 
         if ($order['type'] == MemberOrder::TYPE_SINGLE_PURCHASE) {
             // 永久会员
@@ -68,6 +68,25 @@ class MemberOrderService extends Service
         logger()->info("会员订单创建成功", $order);
 
         return $orderNo;
+    }
+
+    /**
+     * 记下下单请求的客户端 IP 和解析出的区域。查不到区域时仍保留 IP。
+     */
+    private function orderClientLocation(): array
+    {
+        $ip = trim((string) $this->getClientIp());
+        if ($ip === '') {
+            return ['ip' => '', 'region' => ''];
+        }
+
+        try {
+            $region = trim((string) ip2region($ip));
+        } catch (\Throwable $e) {
+            $region = '';
+        }
+
+        return ['ip' => $ip, 'region' => $region];
     }
 
     public function tidyListData($list)

@@ -48,6 +48,10 @@ use Carbon\Carbon;
  * @property string|null $latest_receipt
  * @property bool $is_del
  * @property string $remark
+ * @property string $market_channel
+ * @property string $version
+ * @property string $ip
+ * @property string $region
  *
  * @package App\Models
  */
@@ -127,6 +131,8 @@ class MemberOrder extends BaseModel
         'remark',
         'market_channel',
         'version',
+        'ip',
+        'region',
     ];
 
     public static function typeMap()
