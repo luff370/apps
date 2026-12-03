@@ -36,7 +36,7 @@ class UmengDeviceService
             if ($channel !== '') {
                 $rows[] = $activity + ['market_channel' => $channel];
             }
-            DB::table('umeng_user_activity')->insertOrIgnore($rows);
+            DB::table('umeng_client_activity')->insertOrIgnore($rows);
         }, 3);
     }
 }

@@ -146,8 +146,10 @@ class UserStatisticsChannelTest extends TestCase
     {
         $this->createDeviceLookupTables();
         (require database_path('migrations/2026_11_26_000001_create_umeng_user_statistics_tables.php'))->up();
-        (require database_path('migrations/2026_11_26_000002_remove_umeng_initialized_from_umeng_user_uuids.php'))->up();
-        $this->assertFalse(Schema::hasColumn('umeng_user_uuids', 'umeng_initialized'));
+        (require database_path('migrations/2026_12_04_000001_rename_umeng_client_tables_and_create_daily_stats.php'))->up();
+        $this->assertFalse(Schema::hasTable('umeng_user_uuids'));
+        $this->assertFalse(Schema::hasTable('umeng_user_activity'));
+        $this->assertFalse(Schema::hasColumn('umeng_client_devices', 'umeng_initialized'));
         DB::connection()->getPdo()->sqliteCreateFunction('FROM_UNIXTIME', fn ($time) => date('Y-m-d H:i:s', $time), 1);
         DB::table('system_apps')->insert(['id' => 1, 'name' => '应用甲']);
 
@@ -169,8 +171,8 @@ class UserStatisticsChannelTest extends TestCase
                     $this->assertArrayHasKey('oaid', $exception->errors());
                 }
             }
-            $this->assertSame(0, DB::table('umeng_user_uuids')->count());
-            $this->assertSame(0, DB::table('umeng_user_activity')->count());
+            $this->assertSame(0, DB::table('umeng_client_devices')->count());
+            $this->assertSame(0, DB::table('umeng_client_activity')->count());
 
             $request = Request::create('/api/app/umeng/initialize', 'POST', ['oaid' => ' oaid-alpha '], [], [], $headers);
             app()->instance('request', $request);
@@ -200,15 +202,11 @@ class UserStatisticsChannelTest extends TestCase
         $this->assertSame(0, $service->reportBasic($range)['new_users']);
         $this->assertSame(0, $service->reportBasic($range)['active_users']);
         $this->assertSame([
-            'active_users' => 2, 'new_users' => 1, 'registered_users' => 1, 'register_rate' => 100.0,
+            'active_users' => 0, 'new_users' => 0, 'registered_users' => null, 'register_rate' => null,
         ], $service->reportBasic($filters));
-        $this->assertSame(1, $service->reportBasic($filters + ['market_channel' => 'huawei'])['active_users']);
-        $this->assertSame(2, $service->reportByApp($filters)[0]['active_users']);
-
-        $channels = array_column($service->reportByChannel($filters), null, 'market_channel');
-        $this->assertSame(1, $channels['yingyongbao']['registered_users']);
-        $this->assertSame(0, $channels['huawei']['registered_users']);
-        $this->assertSame([1, 1], $service->reportTrend($filters)['series'][0]['data']);
+        $this->assertSame([], $service->reportByChannel($filters));
+        $this->assertNull($service->reportByApp($filters)[0]['registered_users']);
+        $this->assertSame([0, 0], $service->reportTrend($filters)['series'][0]['data']);
 
         $devices = $service->reportDevices($filters + ['keyword' => 'oaid-alpha', 'registered' => '1']);
         $this->assertSame(1, $devices['count']);

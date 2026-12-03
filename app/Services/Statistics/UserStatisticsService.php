@@ -205,6 +205,9 @@ class UserStatisticsService extends Service
     public function reportBasic(array $filter): array
     {
         [$start, $end, $appId, $marketChannel, $umeng] = $this->reportFilter($filter);
+        if ($umeng) {
+            return $this->umengSummary($start, $end, $appId, $marketChannel);
+        }
         $activeUsers = $this->activeUsers($start, $end, $appId, $marketChannel, $umeng);
         $newUsers = $this->newUuidUsers($start, $end, $appId, $marketChannel, $umeng);
         $registeredUsers = $this->registeredUsers($start, $end, $appId, $marketChannel, $umeng);
@@ -223,6 +226,9 @@ class UserStatisticsService extends Service
     public function reportTrend(array $filter): array
     {
         [$start, $end, $appId, $marketChannel, $umeng] = $this->reportFilter($filter);
+        if ($umeng) {
+            return $this->umengTrend($start, $end, $appId, $marketChannel);
+        }
         $newRows = $this->newUuidUsersByDate($start, $end, $appId, $marketChannel, $umeng);
         $registeredRows = $this->registeredUsersByDate($start, $end, $appId, $marketChannel, $umeng);
 
@@ -263,6 +269,9 @@ class UserStatisticsService extends Service
     public function reportByApp(array $filter): array
     {
         [$start, $end, $appId, $marketChannel, $umeng] = $this->reportFilter($filter);
+        if ($umeng) {
+            return $this->umengByApp($start, $end, $appId, $marketChannel);
+        }
         $newByApp = $this->newUuidUsersByApp($start, $end, $appId, $marketChannel, $umeng);
         $registeredByApp = $this->registeredUsersByApp($start, $end, $appId, $marketChannel, $umeng);
         $activeByApp = $this->activeUsersByApp($start, $end, $appId, $marketChannel, $umeng);
@@ -315,12 +324,15 @@ class UserStatisticsService extends Service
         if ($appId <= 0) {
             return [];
         }
+        if ($umeng) {
+            return $this->umengByChannel($start, $end, $appId);
+        }
 
         $newRows = $this->channelCounts($this->newUuidQuery($start, $end, $appId, '', $umeng), 'COUNT(*)');
         $registeredRows = $this->channelCounts(
             $this->registeredQuery($start, $end, $appId, '', $umeng),
             'COUNT(*)',
-            $umeng ? 'umeng_user_uuids.market_channel' : 'users.market_channel'
+            $umeng ? 'umeng_client_devices.market_channel' : 'users.market_channel'
         );
         $activeRows = $this->channelCounts(
             $this->activeQuery($start, $end, $appId, null, $umeng),
@@ -468,6 +480,159 @@ class UserStatisticsService extends Service
         return [$start->startOfDay(), $end->endOfDay(), (int)($filter['app_id'] ?? 0), $marketChannel, ($filter['source'] ?? '') === 'umeng'];
     }
 
+    /**
+     * 友盟新增、活跃按天相加，和站内日表口径一致。注册不是友盟指标。
+     * 未选渠道时只读应用合计行，避免和渠道行重复累计。
+     */
+    private function umengSummary(Carbon $start, Carbon $end, int $appId, string $marketChannel): array
+    {
+        $row = $this->umengStatsQuery($start, $end, $appId, $marketChannel)
+            ->selectRaw('COALESCE(SUM(new_users), 0) as new_users, COALESCE(SUM(active_users), 0) as active_users')
+            ->first();
+
+        return [
+            'active_users' => (int) ($row->active_users ?? 0),
+            'new_users' => (int) ($row->new_users ?? 0),
+            'registered_users' => null,
+            'register_rate' => null,
+        ];
+    }
+
+    private function umengTrend(Carbon $start, Carbon $end, int $appId, string $marketChannel): array
+    {
+        $rows = [];
+        $stats = $this->umengStatsQuery($start, $end, $appId, $marketChannel)
+            ->selectRaw('stat_date, SUM(new_users) as new_users, SUM(active_users) as active_users')
+            ->groupBy('stat_date')
+            ->get();
+        foreach ($stats as $row) {
+            $rows[$this->statDateKey($row->stat_date)] = $row;
+        }
+
+        $xAxis = [];
+        $activeValues = [];
+        $newValues = [];
+        foreach (CarbonPeriod::create($start->copy()->startOfDay(), $end->copy()->startOfDay()) as $date) {
+            $key = $date->format('Y-m-d');
+            $xAxis[] = $date->format('m-d');
+            $activeValues[] = (int) ($rows[$key]->active_users ?? 0);
+            $newValues[] = (int) ($rows[$key]->new_users ?? 0);
+        }
+
+        return [
+            'xAxis' => $xAxis,
+            'series' => [
+                ['name' => '活跃用户', 'data' => $activeValues],
+                ['name' => '新增用户', 'data' => $newValues],
+            ],
+        ];
+    }
+
+    private function umengByApp(Carbon $start, Carbon $end, int $appId, string $marketChannel): array
+    {
+        $stats = $this->umengStatsQuery($start, $end, $appId, $marketChannel)
+            ->selectRaw('app_id, SUM(new_users) as new_users, SUM(active_users) as active_users')
+            ->groupBy('app_id')
+            ->get();
+        $byApp = [];
+        foreach ($stats as $row) {
+            $byApp[(int) $row->app_id] = $row;
+        }
+        $appIds = $appId > 0 ? [$appId] : array_keys($byApp);
+        $names = $appIds
+            ? SystemApp::query()->whereIn('id', $appIds)->pluck('name', 'id')
+            : collect();
+
+        $list = [];
+        foreach ($appIds as $id) {
+            $row = $byApp[(int) $id] ?? null;
+            $newUsers = (int) ($row->new_users ?? 0);
+            $activeUsers = (int) ($row->active_users ?? 0);
+            if ($newUsers === 0 && $activeUsers === 0 && $appId <= 0) {
+                continue;
+            }
+            $list[] = [
+                'app_id' => (int) $id,
+                'app_name' => (string) ($names->get($id) ?? $names->get((string) $id) ?? $id),
+                'new_users' => $newUsers,
+                'active_users' => $activeUsers,
+                'registered_users' => null,
+                'register_rate' => null,
+            ];
+        }
+
+        usort($list, fn (array $left, array $right) =>
+            $right['active_users'] <=> $left['active_users']
+            ?: $right['new_users'] <=> $left['new_users']
+            ?: $left['app_id'] <=> $right['app_id']
+        );
+
+        return $list;
+    }
+
+    private function umengByChannel(Carbon $start, Carbon $end, int $appId): array
+    {
+        $stats = $this->umengStatsQuery($start, $end, $appId, null)
+            ->selectRaw('market_channel, SUM(new_users) as new_users, SUM(active_users) as active_users')
+            ->groupBy('market_channel')
+            ->get();
+        $merged = [];
+        foreach ($stats as $row) {
+            $channel = $this->normalizeMarketChannel($row->market_channel);
+            $channel = SystemApp::marketChannelAliases($channel)[0] ?? $channel;
+            if ($channel === '') {
+                continue;
+            }
+            $current = $merged[$channel] ?? ['new_users' => 0, 'active_users' => 0];
+            $current['new_users'] += (int) $row->new_users;
+            $current['active_users'] += (int) $row->active_users;
+            $merged[$channel] = $current;
+        }
+
+        $list = [];
+        foreach ($merged as $channel => $metrics) {
+            $list[] = [
+                'market_channel' => (string) $channel,
+                'channel_name' => $channel === 'unknown'
+                    ? '未知渠道'
+                    : (SystemApp::marketChannelDisplayName((string) $channel) ?: '未知渠道'),
+                'active_users' => $metrics['active_users'],
+                'new_users' => $metrics['new_users'],
+                'registered_users' => null,
+                'register_rate' => null,
+            ];
+        }
+        usort($list, fn (array $left, array $right) =>
+            $right['active_users'] <=> $left['active_users']
+            ?: $right['new_users'] <=> $left['new_users']
+            ?: strcmp($left['market_channel'], $right['market_channel'])
+        );
+
+        return $list;
+    }
+
+    private function umengStatsQuery(Carbon $start, Carbon $end, int $appId, ?string $marketChannel)
+    {
+        $query = DB::table('umeng_daily_stats')
+            ->whereBetween('stat_date', [$start->toDateString(), $end->toDateString()])
+            ->when($appId > 0, fn ($query) => $query->where('app_id', $appId));
+
+        return match ($marketChannel) {
+            null => $query->where('market_channel', '<>', ''),
+            '' => $query->where('market_channel', ''),
+            default => $query->whereIn('market_channel', SystemApp::marketChannelAliases($marketChannel)),
+        };
+    }
+
+    private function statDateKey($date): string
+    {
+        if ($date instanceof \DateTimeInterface) {
+            return $date->format('Y-m-d');
+        }
+
+        return Carbon::parse((string) $date)->toDateString();
+    }
+
     private function newUuidUsers(Carbon $start, Carbon $end, int $appId, string $marketChannel, bool $umeng): int
     {
         return (int)$this->newUuidQuery($start, $end, $appId, $marketChannel, $umeng)->count();
@@ -551,13 +716,13 @@ class UserStatisticsService extends Service
             ->whereBetween('reg_time', [$start->timestamp, $end->timestamp])
             ->when($appId > 0, fn ($query) => $query->where('users.app_id', $appId));
         if ($umeng) {
-            return $query->join('umeng_user_uuids', function ($join) {
-                $join->on('umeng_user_uuids.app_id', '=', 'users.app_id')
-                    ->on('umeng_user_uuids.uuid', '=', 'users.uuid');
+            return $query->join('umeng_client_devices', function ($join) {
+                $join->on('umeng_client_devices.app_id', '=', 'users.app_id')
+                    ->on('umeng_client_devices.uuid', '=', 'users.uuid');
             })->where('users.is_reg', 1)->where('users.is_del', 0)
-                ->where('umeng_user_uuids.created_at', '<=', $end)
+                ->where('umeng_client_devices.created_at', '<=', $end)
                 ->when($marketChannel !== '', fn ($query) => $query->whereIn(
-                    'umeng_user_uuids.market_channel', SystemApp::marketChannelAliases($marketChannel)
+                    'umeng_client_devices.market_channel', SystemApp::marketChannelAliases($marketChannel)
                 ));
         }
 
@@ -589,7 +754,7 @@ class UserStatisticsService extends Service
 
     private function activeQuery(Carbon $start, Carbon $end, int $appId, ?string $marketChannel, bool $umeng)
     {
-        $query = $umeng ? DB::table('umeng_user_activity') : UserStatistic::query()->toBase();
+        $query = $umeng ? DB::table('umeng_client_activity') : UserStatistic::query()->toBase();
         $query->whereBetween('date', [$start->toDateString(), $end->toDateString()])
             ->when($appId > 0, fn ($query) => $query->where('app_id', $appId));
 
