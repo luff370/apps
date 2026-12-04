@@ -1,6 +1,6 @@
 # App 拉起微信小程序支付
 
-原生 App 不直接调微信支付。App 创建订单后拉起小程序，由小程序完成支付。会员是否到账以微信服务器回调为准，`wx.requestPayment` 的成功回调只表示收银台完成。
+原生 App 不直接调微信支付。App 创建订单后向后端获取 URL Link，打开该订单对应的小程序页面。微信支付将外部 App 跳转小程序付款列为不支持的场景，成功打开页面后仍可能无法调起收银台。见[微信支付商户常见问题](https://pay.wechatpay.cn/doc/v3/merchant/4012791910)。会员是否到账以微信服务器回调为准，`wx.requestPayment` 的成功回调只表示收银台完成。
 
 接口统一返回：
 
@@ -10,13 +10,13 @@
 
 失败时 `status` 为 `400`，原因在 `msg`。
 
-App 侧接口与现有接口一样，携带 Device-Env。创建订单还要带登录态。小程序预下单这两个都不要带。
+App 侧接口与现有接口一样，携带 Device-Env。创建订单和生成链接还要带登录态。小程序预下单这两个都不要带。
 
 ## 流程
 
 1. App 创建会员订单，拿到 `order_no`。
 2. App 拉取支付通道，找到 `pay_channel=wechat` 且 `pay_type=mini` 的一条。
-3. App 用微信开放平台 SDK 拉起小程序。
+3. App 用订单号获取 URL Link，原样打开返回的 HTTPS 链接。
 4. 小程序用 `wx.login` 的 code 向服务端预下单。
 5. 小程序用返回参数调用 `wx.requestPayment`。
 6. App 从小程序返回后轮询订单状态，直到 `pay_status` 为 `paid`。
@@ -50,20 +50,22 @@ App 侧接口与现有接口一样，携带 Device-Env。创建订单还要带�
 | pay_channel | 固定 `wechat` |
 | pay_type | 固定 `mini` |
 | pay_app_id | 小程序 AppID |
-| mini_original_id | 小程序原始 ID，`gh_` 开头，拉起时用 |
-| mini_path | 支付页路径，当前为 `pages/pay/index` |
 
-## 3. App 拉起小程序
+## 3. 获取并打开 URL Link
 
-使用微信开放平台移动应用 SDK。
+`POST /api/payment/mini/url-link`，携带 Device-Env 和创建订单时的登录态。
 
-| 参数 | 值 |
-| --- | --- |
-| userName | `mini_original_id` |
-| path | `pages/pay/index?order_no={order_no}` |
-| miniprogramType | 正式版。体验版、开发版仅用于联调 |
+```json
+{ "order_no": "202412030154001234" }
+```
 
-移动应用和小程序必须绑定在同一个微信开放平台账号下。iOS 需要 Universal Links，Android 需要应用包名和签名。
+成功响应示例（链接为示意值）：
+
+```json
+{ "status": 200, "msg": "success", "data": { "url_link": "https://wxaurl.cn/example" } }
+```
+
+App 使用系统打开 HTTPS 链接的能力打开 `data.url_link`。后端已将订单号写入页面参数，客户端无需拼接。链接有效期为 1 天，过期后可为自己的未支付订单重新申请。接口返回失败时展示 `msg`。用户手动切回 App 后按第 5 节查单，不依赖 SDK 回跳。
 
 ## 4. 小程序预下单
 

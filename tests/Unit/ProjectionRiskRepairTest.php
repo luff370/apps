@@ -312,6 +312,29 @@ class ProjectionRiskRepairTest extends TestCase
         $this->assertSame(0, $repair->run(true, 0, 0, 200, 10, true)['rescored']);
     }
 
+    public function test_mixed_rescore_checks_probes_beyond_the_old_five_thousand_event_limit(): void
+    {
+        $reasons = ['emulator', 'sensor_static'];
+        [$scopeId, $source] = $this->fixture('long-history', $reasons);
+        $payload = ['is_emulator' => true, 'sensor_static_score' => 90];
+        $source->update(['probe_json' => $payload]);
+        foreach (array_chunk(range(2, 5002), 100) as $ids) {
+            DB::table('risk_probe_logs')->insert(array_map(fn ($id) => [
+                'id' => $id, 'app_id' => 1, 'status' => 'ok', 'client_ip' => '192.0.2.1', 'user_uuid' => 'long-history',
+                'risk_reasons' => json_encode($reasons), 'probe_json' => json_encode($payload),
+            ], $ids));
+            DB::table('risk_timeline')->insert(array_map(fn ($id) => [
+                'ip' => '192.0.2.1', 'scope_id' => $scopeId, 'event_type' => 'risk_hit', 'occurred_at' => $source->created_at,
+                'source_log_id' => $id, 'reason_codes' => json_encode($reasons),
+            ], $ids));
+        }
+        DB::table('risk_ledger_meta')->where('id', 1)->update(['cursor_id' => 5002]);
+        $repair = app(\App\Services\Risk\ProjectionRiskRepair::class);
+        $this->assertSame(1, $repair->run(false, 0, 0, 200, 10, true)['rescore_eligible']);
+        DB::table('risk_probe_logs')->where('id', 5002)->update(['probe_json' => json_encode(['hook_suspect' => true])]);
+        $this->assertSame(1, $repair->run(false, 0, 0, 200, 10, true)['skipped']['unverified_other_risk']);
+    }
+
     public function test_source_reassessment_catches_hidden_other_signal_even_if_tags_were_lost(): void
     {
         [$id, $log] = $this->fixture();

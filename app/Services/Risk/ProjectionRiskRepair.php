@@ -197,14 +197,13 @@ class ProjectionRiskRepair
         if (! $this->ledger->caughtUp()) {
             return ['reason' => 'inbox_pending'];
         }
-        $events = $this->sourceEvents($scope);
-        $ids = $events->pluck('source_log_id')->filter()->unique()->values();
-        if ($events->isEmpty() || $events->count() > 5000 || $events->contains('source_log_id', null) || ! $ids->contains($scope->source_log_id)) {
-            return ['reason' => 'incomplete_evidence'];
+        $events = $this->sourceEvents($scope, 10001);
+        if ($events->count() > 10000) {
+            return ['reason' => 'too_many_source_events'];
         }
-        $logs = RiskProbeLog::query()->whereIn('id', $ids)->orderBy('id')->get();
-        if ($logs->count() !== $ids->count()) {
-            return ['reason' => 'source_missing'];
+        $ids = $events->pluck('source_log_id')->filter()->unique()->sort()->values();
+        if ($events->isEmpty() || $events->contains('source_log_id', null) || ! $ids->contains($scope->source_log_id)) {
+            return ['reason' => 'incomplete_evidence'];
         }
 
         $peak = null;
@@ -214,37 +213,48 @@ class ProjectionRiskRepair
         $strongest = 'pass';
         $matchingSource = $events->where('risk_score', $scope->risk_score)->last()->source_log_id ?? $scope->source_log_id;
         $matchingFormula = false;
-        foreach ($logs as $log) {
-            $probe = $log->probe_json;
-            if ($log->status !== 'ok' || ! is_array($probe) || $probe === [] || (int) $log->app_id !== (int) $scope->app_id
-                || DeviceEnvRiskView::identityFromLog($log) !== $scope->device_identity || IpNormalizer::normalize($log->client_ip) !== $scope->ip) {
-                return ['reason' => 'incomplete_evidence'];
+        foreach ($ids->chunk(500) as $batch) {
+            $logs = RiskProbeLog::query()->whereIn('id', $batch)->orderBy('id')->get();
+            if ($logs->count() !== $batch->count()) {
+                return ['reason' => 'source_missing'];
             }
-            $raw = app(DeviceEnvRiskService::class)->reassessProbe($probe, $log->validation_errors ?? []);
-            $old = array_merge(self::codes($log->risk_reasons), self::codes($probe['_risk_basis']['decision']['reasons'] ?? []));
-            if (array_diff($old, $retired, $raw['reasons'])) {
-                return ['reason' => 'unverified_other_risk'];
-            }
-            if ((int) $log->id === (int) $matchingSource) {
-                $snapshot = $probe['_risk_basis']['decision'] ?? [];
-                $hasCurrentItems = isset($snapshot['score_items']) && ! self::hasPausedContribution($snapshot['score_items']);
-                $matchingFormula = ($hasCurrentItems ? (int) $snapshot['score'] : $raw['score']) === (int) $scope->risk_score;
-            }
-            $allReasons = array_merge($allReasons, $raw['reasons']);
-            if ($peak === null || $raw['score'] >= $peak['score']) {
-                $peak = ['score' => $raw['score'], 'log' => $log];
-            }
-            $decision = DeviceEnvRiskView::decision($raw['score'], $raw['compliance_mode'], $raw['ad_switch']);
-            if ($rank[$decision] > $rank[$strongest]) {
-                $strongest = $decision;
+            foreach ($logs as $log) {
+                $probe = $log->probe_json;
+                if ($log->status !== 'ok' || ! is_array($probe) || $probe === [] || (int) $log->app_id !== (int) $scope->app_id
+                    || DeviceEnvRiskView::identityFromLog($log) !== $scope->device_identity || IpNormalizer::normalize($log->client_ip) !== $scope->ip) {
+                    return ['reason' => 'incomplete_evidence'];
+                }
+                $raw = app(DeviceEnvRiskService::class)->reassessProbe($probe, $log->validation_errors ?? []);
+                $old = array_merge(self::codes($log->risk_reasons), self::codes($probe['_risk_basis']['decision']['reasons'] ?? []));
+                if (array_diff($old, $retired, $raw['reasons'])) {
+                    return ['reason' => 'unverified_other_risk'];
+                }
+                if ((int) $log->id === (int) $matchingSource) {
+                    $snapshot = $probe['_risk_basis']['decision'] ?? [];
+                    $hasCurrentItems = isset($snapshot['score_items']) && ! self::hasPausedContribution($snapshot['score_items']);
+                    $matchingFormula = ($hasCurrentItems ? (int) $snapshot['score'] : $raw['score']) === (int) $scope->risk_score;
+                }
+                foreach ($raw['reasons'] as $code) {
+                    $allReasons[$code] = true;
+                }
+                if ($peak === null || $raw['score'] >= $peak['score']) {
+                    $peak = ['score' => $raw['score'], 'log' => $log];
+                }
+                $decision = DeviceEnvRiskView::decision($raw['score'], $raw['compliance_mode'], $raw['ad_switch']);
+                if ($rank[$decision] > $rank[$strongest]) {
+                    $strongest = $decision;
+                }
             }
         }
         $codes = array_merge(self::codes($scope->reason_codes), DB::table('risk_reason_evidence')->where('scope_id', $scope->id)->pluck('code')->all());
-        foreach ($events as $event) {
-            $codes = array_merge($codes, self::codes($event->reason_codes));
-        }
-        if (array_diff($codes, $retired, $allReasons)) {
+        $allowed = array_fill_keys(array_merge($retired, array_keys($allReasons)), true);
+        if (array_diff_key(array_fill_keys($codes, true), $allowed)) {
             return ['reason' => 'unverified_other_risk'];
+        }
+        foreach ($events as $event) {
+            if (array_diff_key(array_fill_keys(self::codes($event->reason_codes), true), $allowed)) {
+                return ['reason' => 'unverified_other_risk'];
+            }
         }
         if ($peak['score'] > (int) $scope->risk_score) {
             return ['reason' => 'recalculated_score_higher'];
@@ -271,10 +281,10 @@ class ProjectionRiskRepair
         return ['rescore' => $peak + ['decision' => $decision]];
     }
 
-    private function sourceEvents(object $scope)
+    private function sourceEvents(object $scope, int $limit = 5001)
     {
         return DB::table('risk_timeline')->where('ip', $scope->ip)->where('scope_id', $scope->id)->whereIn('event_type', ['intake', 'reintake', 'risk_hit'])
-            ->orderBy('id')->limit(5001)->get(['source_log_id', 'reason_codes', 'risk_score']);
+            ->orderBy('id')->limit($limit)->get(['source_log_id', 'reason_codes', 'risk_score']);
     }
 
     private function rescore(object $scope, array $result): void

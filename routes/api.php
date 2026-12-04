@@ -60,6 +60,7 @@ Route::middleware($deviceEnv)->group(function () {
 
         // 订单支付，同步验证
         $route->middleware(['token_auth'])->group(function (\Illuminate\Routing\Router $route) {
+            $route->post('mini/url-link', 'PaymentController@miniUrlLink');
             $route->post('order', 'PaymentController@orderPay');
             $route->post('/apple/verify', 'PayCallbackController@applePayVerify');
             $route->post('/google/verify', 'PayCallbackController@googlePayVerify');
@@ -128,6 +129,7 @@ Route::middleware($deviceEnv)->group(function () {
         function (\Illuminate\Routing\Router $route) {
             $route->post('info', 'MemberController@info');
             $route->post('list', 'MemberController@list');
+            $route->post('mini/url-link', 'PaymentController@miniUrlLink');
             $route->post('order', 'MemberController@order');
         });
 

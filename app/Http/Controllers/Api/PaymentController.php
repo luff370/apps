@@ -260,6 +260,53 @@ class PaymentController extends Controller
         return view('payment.h5', compact('body'));
     }
 
+    public function miniUrlLink(Request $request)
+    {
+        $orderNo = $request->input('order_no');
+        if (!is_string($orderNo) || trim($orderNo) === '') {
+            return $this->fail('请提供订单号');
+        }
+
+        $order = MemberOrder::query()
+            ->where('order_no', trim($orderNo))
+            ->where('app_id', $this->getAppId())
+            ->where('user_id', authUserId())
+            ->first();
+        if (!$order) {
+            return $this->fail('订单不存在');
+        }
+        if ($order->pay_status == MemberOrder::PAY_STATUS_PAID) {
+            return $this->fail('订单已支付，请勿重复支付');
+        }
+
+        $channel = $this->miniPaymentChannel($order);
+        $link = WechatMiniSession::urlLink((string) $channel->pay_app_id, (string) $channel->app_secret, $order->order_no);
+
+        return $this->success(['url_link' => $link]);
+    }
+
+    private function miniPaymentChannel(MemberOrder $order): AppPayment
+    {
+        $paymentInfo = AppPayment::query()
+            ->with('payment')
+            ->where('pay_channel', Payment::PAY_CHANNEL_WX)
+            ->where('pay_type', Payment::PAY_TYPE_MINI)
+            ->where('app_id', $order->app_id)
+            ->where('status', true)
+            ->orderByDesc('sort')
+            ->orderByDesc('id')
+            ->first();
+        if (empty($paymentInfo) || empty($paymentInfo->payment)) {
+            Log::warning('微信小程序支付未找到通道', [
+                'order_no' => $order->order_no,
+                'app_id' => $order->app_id,
+            ]);
+            throw new ApiException('微信配置信息获取失败');
+        }
+
+        return $paymentInfo;
+    }
+
     /**
      * 小程序内预下单。App 拉起小程序后，由小程序拿 wx.login 的 code 调用。
      *
@@ -300,23 +347,7 @@ class PaymentController extends Controller
      */
     private function payByWechatMini(MemberOrder $order, string $code)
     {
-        $paymentInfo = AppPayment::query()
-            ->with('payment')
-            ->where('pay_channel', Payment::PAY_CHANNEL_WX)
-            ->where('pay_type', Payment::PAY_TYPE_MINI)
-            ->where('app_id', $order->app_id)
-            ->where('status', true)
-            ->orderByDesc('sort')
-            ->orderByDesc('id')
-            ->first();
-        if (empty($paymentInfo) || empty($paymentInfo->payment)) {
-            Log::warning('微信小程序支付未找到通道', [
-                'order_no' => $order->order_no,
-                'app_id' => $order->app_id,
-            ]);
-            throw new ApiException('微信配置信息获取失败');
-        }
-
+        $paymentInfo = $this->miniPaymentChannel($order);
         $miniAppId = trim((string) $paymentInfo->pay_app_id);
         $secret = trim((string) $paymentInfo->app_secret);
         $certRelative = (string) ($paymentInfo->payment->mch_public_cert ?? '');
