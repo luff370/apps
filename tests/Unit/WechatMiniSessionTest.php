@@ -44,6 +44,25 @@ class WechatMiniSessionTest extends TestCase
         WechatMiniSession::openid('wx123', 'app-secret', 'bad-code');
     }
 
+    public function test_it_rejects_a_url_link_when_wechat_returns_an_error(): void
+    {
+        Http::fake([
+            'https://api.weixin.qq.com/cgi-bin/stable_token' => Http::response([
+                'access_token' => 'token',
+                'expires_in' => 7200,
+            ]),
+            'https://api.weixin.qq.com/wxa/generate_urllink*' => Http::response([
+                'errcode' => 40165,
+                'errmsg' => 'invalid weapp pagepath',
+            ]),
+        ]);
+
+        $this->expectException(ApiException::class);
+        $this->expectExceptionMessage('微信小程序链接生成失败');
+
+        WechatMiniSession::urlLink('wx123', 'app-secret', '202412030154001234');
+    }
+
     public function test_it_requires_a_login_code(): void
     {
         Http::fake();

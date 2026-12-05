@@ -481,7 +481,7 @@ class UserStatisticsService extends Service
     }
 
     /**
-     * 友盟新增、活跃按天相加，和站内日表口径一致。注册不是友盟指标。
+     * 友盟新增、活跃按天相加。注册用户用系统 users.reg_time，注册率 = 系统注册 / 友盟新增。
      * 未选渠道时只读应用合计行，避免和渠道行重复累计。
      */
     private function umengSummary(Carbon $start, Carbon $end, int $appId, string $marketChannel): array
@@ -489,12 +489,14 @@ class UserStatisticsService extends Service
         $row = $this->umengStatsQuery($start, $end, $appId, $marketChannel)
             ->selectRaw('COALESCE(SUM(new_users), 0) as new_users, COALESCE(SUM(active_users), 0) as active_users')
             ->first();
+        $newUsers = (int) ($row->new_users ?? 0);
+        $registeredUsers = $this->registeredUsers($start, $end, $appId, $marketChannel, false);
 
         return [
             'active_users' => (int) ($row->active_users ?? 0),
-            'new_users' => (int) ($row->new_users ?? 0),
-            'registered_users' => null,
-            'register_rate' => null,
+            'new_users' => $newUsers,
+            'registered_users' => $registeredUsers,
+            'register_rate' => $this->registerRate($registeredUsers, $newUsers),
         ];
     }
 
@@ -509,14 +511,21 @@ class UserStatisticsService extends Service
             $rows[$this->statDateKey($row->stat_date)] = $row;
         }
 
+        $registeredRows = $this->registeredUsersByDate($start, $end, $appId, $marketChannel, false);
         $xAxis = [];
         $activeValues = [];
         $newValues = [];
+        $registeredValues = [];
+        $rateValues = [];
         foreach (CarbonPeriod::create($start->copy()->startOfDay(), $end->copy()->startOfDay()) as $date) {
             $key = $date->format('Y-m-d');
+            $newUsers = (int) ($rows[$key]->new_users ?? 0);
+            $registeredUsers = (int) ($registeredRows[$key] ?? 0);
             $xAxis[] = $date->format('m-d');
             $activeValues[] = (int) ($rows[$key]->active_users ?? 0);
-            $newValues[] = (int) ($rows[$key]->new_users ?? 0);
+            $newValues[] = $newUsers;
+            $registeredValues[] = $registeredUsers;
+            $rateValues[] = $this->registerRate($registeredUsers, $newUsers);
         }
 
         return [
@@ -524,6 +533,8 @@ class UserStatisticsService extends Service
             'series' => [
                 ['name' => '活跃用户', 'data' => $activeValues],
                 ['name' => '新增用户', 'data' => $newValues],
+                ['name' => '注册用户', 'data' => $registeredValues],
+                ['name' => '注册率', 'data' => $rateValues],
             ],
         ];
     }
@@ -538,7 +549,8 @@ class UserStatisticsService extends Service
         foreach ($stats as $row) {
             $byApp[(int) $row->app_id] = $row;
         }
-        $appIds = $appId > 0 ? [$appId] : array_keys($byApp);
+        $registeredByApp = $this->registeredUsersByApp($start, $end, $appId, $marketChannel, false);
+        $appIds = $appId > 0 ? [$appId] : array_values(array_unique(array_merge(array_keys($byApp), array_keys($registeredByApp))));
         $names = $appIds
             ? SystemApp::query()->whereIn('id', $appIds)->pluck('name', 'id')
             : collect();
@@ -548,7 +560,8 @@ class UserStatisticsService extends Service
             $row = $byApp[(int) $id] ?? null;
             $newUsers = (int) ($row->new_users ?? 0);
             $activeUsers = (int) ($row->active_users ?? 0);
-            if ($newUsers === 0 && $activeUsers === 0 && $appId <= 0) {
+            $registeredUsers = (int) ($registeredByApp[(int) $id] ?? 0);
+            if ($newUsers === 0 && $activeUsers === 0 && $registeredUsers === 0 && $appId <= 0) {
                 continue;
             }
             $list[] = [
@@ -556,8 +569,8 @@ class UserStatisticsService extends Service
                 'app_name' => (string) ($names->get($id) ?? $names->get((string) $id) ?? $id),
                 'new_users' => $newUsers,
                 'active_users' => $activeUsers,
-                'registered_users' => null,
-                'register_rate' => null,
+                'registered_users' => $registeredUsers,
+                'register_rate' => $this->registerRate($registeredUsers, $newUsers),
             ];
         }
 
@@ -588,9 +601,19 @@ class UserStatisticsService extends Service
             $current['active_users'] += (int) $row->active_users;
             $merged[$channel] = $current;
         }
+        $registeredRows = $this->channelCounts(
+            $this->registeredQuery($start, $end, $appId, '', false),
+            'COUNT(*)',
+            'users.market_channel'
+        );
 
         $list = [];
-        foreach ($merged as $channel => $metrics) {
+        foreach (array_unique(array_merge(array_keys($merged), array_keys($registeredRows))) as $channel) {
+            if ($channel === '') {
+                continue;
+            }
+            $metrics = $merged[$channel] ?? ['new_users' => 0, 'active_users' => 0];
+            $registeredUsers = (int) ($registeredRows[$channel] ?? 0);
             $list[] = [
                 'market_channel' => (string) $channel,
                 'channel_name' => $channel === 'unknown'
@@ -598,8 +621,8 @@ class UserStatisticsService extends Service
                     : (SystemApp::marketChannelDisplayName((string) $channel) ?: '未知渠道'),
                 'active_users' => $metrics['active_users'],
                 'new_users' => $metrics['new_users'],
-                'registered_users' => null,
-                'register_rate' => null,
+                'registered_users' => $registeredUsers,
+                'register_rate' => $this->registerRate($registeredUsers, $metrics['new_users']),
             ];
         }
         usort($list, fn (array $left, array $right) =>

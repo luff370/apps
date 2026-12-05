@@ -102,18 +102,38 @@ class UmengStatsSyncTest extends TestCase
         $this->assertSame(3, (int) $channel->new_users);
         $this->assertSame(5, (int) $channel->active_users);
 
+        Schema::create('users', function (Blueprint $table) {
+            $table->id();
+            $table->integer('app_id');
+            $table->string('market_channel')->default('');
+            $table->integer('reg_time');
+            $table->string('uuid')->default('');
+            $table->boolean('is_del')->default(false);
+            $table->boolean('is_reg')->default(false);
+        });
+        DB::connection()->getPdo()->sqliteCreateFunction('FROM_UNIXTIME', fn ($time) => date('Y-m-d H:i:s', (int) $time), 1);
+        DB::table('users')->insert([
+            'app_id' => 7,
+            'market_channel' => 'huawei',
+            'reg_time' => Carbon::parse('2026-12-03 08:00:00')->timestamp,
+            'uuid' => 'user-1',
+            'is_reg' => 1,
+        ]);
+
         $service = app(UserStatisticsService::class);
         $filter = ['app_id' => 7, 'start_date' => '2026-12-03', 'end_date' => '2026-12-03', 'source' => 'umeng'];
         $this->assertSame([
-            'active_users' => 9, 'new_users' => 4, 'registered_users' => null, 'register_rate' => null,
+            'active_users' => 9, 'new_users' => 4, 'registered_users' => 1, 'register_rate' => 25.0,
         ], $service->reportBasic($filter));
         $this->assertSame(5, $service->reportBasic($filter + ['market_channel' => 'huawei'])['active_users']);
+        $this->assertSame(33.33, $service->reportBasic($filter + ['market_channel' => 'huawei'])['register_rate']);
         $this->assertSame(9, $service->reportByApp($filter)[0]['active_users']);
         $this->assertSame('示例应用', $service->reportByApp($filter)[0]['app_name']);
         $channels = array_column($service->reportByChannel($filter), null, 'market_channel');
         $this->assertSame(5, $channels['huawei']['active_users']);
         $this->assertSame('华为', $channels['huawei']['channel_name']);
-        $this->assertNull($channels['huawei']['registered_users']);
+        $this->assertSame(1, $channels['huawei']['registered_users']);
+        $this->assertSame(33.33, $channels['huawei']['register_rate']);
         $this->assertSame([9], $service->reportTrend($filter)['series'][0]['data']);
         $this->assertSame([4], $service->reportTrend($filter)['series'][1]['data']);
     }

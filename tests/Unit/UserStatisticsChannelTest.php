@@ -202,11 +202,13 @@ class UserStatisticsChannelTest extends TestCase
         $this->assertSame(0, $service->reportBasic($range)['new_users']);
         $this->assertSame(0, $service->reportBasic($range)['active_users']);
         $this->assertSame([
-            'active_users' => 0, 'new_users' => 0, 'registered_users' => null, 'register_rate' => null,
+            'active_users' => 0, 'new_users' => 0, 'registered_users' => 2, 'register_rate' => 0.0,
         ], $service->reportBasic($filters));
-        $this->assertSame([], $service->reportByChannel($filters));
-        $this->assertNull($service->reportByApp($filters)[0]['registered_users']);
+        $this->assertSame(2, $service->reportByChannel($filters)[0]['registered_users']);
+        $this->assertSame(2, $service->reportByApp($filters)[0]['registered_users']);
+        $this->assertSame(0.0, $service->reportByApp($filters)[0]['register_rate']);
         $this->assertSame([0, 0], $service->reportTrend($filters)['series'][0]['data']);
+        $this->assertSame([2, 0], $service->reportTrend($filters)['series'][2]['data']);
 
         $devices = $service->reportDevices($filters + ['keyword' => 'oaid-alpha', 'registered' => '1']);
         $this->assertSame(1, $devices['count']);

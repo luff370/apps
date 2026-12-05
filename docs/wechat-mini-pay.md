@@ -69,6 +69,8 @@ App 使用系统打开 HTTPS 链接的能力打开 `data.url_link`。后端已�
 
 ## 4. 小程序预下单
 
+支付页的页面注册、点击支付和错误处理见 [小程序支付页操作说明](wechat-mini-program-pay.md)。
+
 支付页从启动参数取出 `order_no`，先调用 `wx.login()` 得到 `code`，再请求：
 
 `POST /api/payment/mini/prepay`
@@ -119,7 +121,7 @@ wx.requestPayment({
 
 `POST /api/payment/order/status`
 
-App 从小程序返回后调用。需要 Device-Env，不需要登录态。
+App 从小程序返回后调用。不需要登录态。
 
 ```json
 { "order_no": "202412030154001234" }

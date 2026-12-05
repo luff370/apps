@@ -264,18 +264,29 @@ class PaymentController extends Controller
     {
         $orderNo = $request->input('order_no');
         if (!is_string($orderNo) || trim($orderNo) === '') {
+            Log::warning('微信小程序链接缺少订单号', ['app_id' => $this->getAppId()]);
             return $this->fail('请提供订单号');
         }
+        $orderNo = trim($orderNo);
 
         $order = MemberOrder::query()
-            ->where('order_no', trim($orderNo))
+            ->where('order_no', $orderNo)
             ->where('app_id', $this->getAppId())
             ->where('user_id', authUserId())
             ->first();
         if (!$order) {
+            Log::warning('微信小程序链接订单不存在', [
+                'order_no' => $orderNo,
+                'app_id' => $this->getAppId(),
+                'user_id' => authUserId(),
+            ]);
             return $this->fail('订单不存在');
         }
         if ($order->pay_status == MemberOrder::PAY_STATUS_PAID) {
+            Log::info('微信小程序链接订单已支付', [
+                'order_no' => $orderNo,
+                'app_id' => $order->app_id,
+            ]);
             return $this->fail('订单已支付，请勿重复支付');
         }
 

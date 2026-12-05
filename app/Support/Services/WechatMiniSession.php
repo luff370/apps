@@ -3,7 +3,6 @@
 namespace App\Support\Services;
 
 use App\Models\AppPayment;
-use Illuminate\Http\Client\ConnectionException;
 use App\Exceptions\ApiException;
 use Illuminate\Support\Facades\Http;
 
@@ -20,9 +19,14 @@ class WechatMiniSession
         $secret = trim($secret);
         $code = trim($code);
         if ($appId === '' || $secret === '') {
+            logger()->warning('微信小程序登录缺少 AppID 或 AppSecret', [
+                'mini_app_id' => $appId,
+                'has_secret' => $secret !== '',
+            ]);
             throw new ApiException('小程序支付未配置 AppID 或 AppSecret');
         }
         if ($code === '') {
+            logger()->warning('微信小程序登录缺少 code', ['mini_app_id' => $appId]);
             throw new ApiException('请提供小程序登录 code');
         }
 
@@ -72,22 +76,43 @@ class WechatMiniSession
 
     public static function urlLink(string $appId, string $secret, string $orderNo): string
     {
-        if (trim($appId) === '' || trim($secret) === '') {
+        $appId = trim($appId);
+        $secret = trim($secret);
+        $orderNo = trim($orderNo);
+        if ($appId === '' || $secret === '') {
+            logger()->warning('微信小程序链接缺少 AppID 或 AppSecret', [
+                'order_no' => $orderNo,
+                'mini_app_id' => $appId,
+                'has_secret' => $secret !== '',
+            ]);
             throw new ApiException('小程序未配置 AppID 或 AppSecret');
         }
 
         try {
-            $token = Http::timeout(5)->post('https://api.weixin.qq.com/cgi-bin/stable_token', [
+            $token = Http::timeout(5)->acceptJson()->post('https://api.weixin.qq.com/cgi-bin/stable_token', [
                 'grant_type' => 'client_credential',
-                'appid' => trim($appId),
-                'secret' => trim($secret),
+                'appid' => $appId,
+                'secret' => $secret,
             ]);
-            if (!$token->successful() || !$token->json('access_token')) {
-                throw new ApiException('获取微信小程序凭证失败');
-            }
+        } catch (\Throwable $e) {
+            logger()->error('微信小程序链接获取凭证失败', [
+                'order_no' => $orderNo,
+                'mini_app_id' => $appId,
+                'message' => $e->getMessage(),
+            ]);
+            throw new ApiException('连接微信失败，请稍后重试');
+        }
 
-            $response = Http::timeout(5)->post(
-                'https://api.weixin.qq.com/wxa/generate_urllink?access_token=' . rawurlencode($token->json('access_token')),
+        $tokenBody = $token->json();
+        $accessToken = is_array($tokenBody) ? (string) ($tokenBody['access_token'] ?? '') : '';
+        if (!$token->successful() || $accessToken === '') {
+            logger()->warning('微信小程序链接凭证无效', self::wechatBodyContext($orderNo, $appId, $token->status(), $tokenBody, $token->body()));
+            throw new ApiException('获取微信小程序凭证失败');
+        }
+
+        try {
+            $response = Http::timeout(5)->acceptJson()->post(
+                'https://api.weixin.qq.com/wxa/generate_urllink?access_token=' . rawurlencode($accessToken),
                 [
                     'path' => AppPayment::MiniPayPath,
                     'query' => http_build_query(['order_no' => $orderNo]),
@@ -95,16 +120,39 @@ class WechatMiniSession
                     'expire_interval' => 1,
                 ]
             );
-        } catch (ConnectionException $e) {
+        } catch (\Throwable $e) {
+            logger()->error('微信小程序链接请求失败', [
+                'order_no' => $orderNo,
+                'mini_app_id' => $appId,
+                'path' => AppPayment::MiniPayPath,
+                'message' => $e->getMessage(),
+            ]);
             throw new ApiException('连接微信失败，请稍后重试');
         }
 
-        $link = $response->json('url_link');
-        if (!$response->successful() || $response->json('errcode', 0) != 0 || !is_string($link) || !str_starts_with($link, 'https://')) {
+        $body = $response->json();
+        $link = is_array($body) ? ($body['url_link'] ?? null) : null;
+        $errcode = is_array($body) ? (int) ($body['errcode'] ?? 0) : 0;
+        if (!$response->successful() || $errcode !== 0 || !is_string($link) || !str_starts_with($link, 'https://')) {
+            logger()->warning('微信小程序链接生成失败', self::wechatBodyContext($orderNo, $appId, $response->status(), $body, $response->body()) + [
+                'path' => AppPayment::MiniPayPath,
+            ]);
             throw new ApiException('微信小程序链接生成失败');
         }
 
         return $link;
+    }
+
+    private static function wechatBodyContext(string $orderNo, string $appId, int $status, mixed $body, string $raw): array
+    {
+        return [
+            'order_no' => $orderNo,
+            'mini_app_id' => $appId,
+            'status' => $status,
+            'errcode' => is_array($body) ? ($body['errcode'] ?? '') : '',
+            'errmsg' => is_array($body) ? ($body['errmsg'] ?? '') : '',
+            'body' => mb_substr($raw, 0, 500),
+        ];
     }
 
     private static function message(int $errcode): string
