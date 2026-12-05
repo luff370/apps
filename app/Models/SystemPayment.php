@@ -17,6 +17,8 @@ namespace App\Models;
  * @property string $serial_no
  * @property string $private_key
  * @property string|null $public_key
+ * @property string|null $wechat_public_key_id
+ * @property string|null $wechat_public_key
  * @property float $amount
  * @property bool $is_enable
  *
@@ -45,6 +47,8 @@ class SystemPayment extends Model
         'public_key',
         'mch_public_cert',
         'mch_root_cert',
+        'wechat_public_key_id',
+        'wechat_public_key',
         'amount',
         'is_enable',
     ];

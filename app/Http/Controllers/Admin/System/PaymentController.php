@@ -42,8 +42,18 @@ class PaymentController extends Controller
             ['public_key', ''],
             ['mch_public_cert', ''],
             ['mch_root_cert', ''],
+            ['wechat_public_key_id', ''],
+            ['wechat_public_key', ''],
             ['is_enable', ''],
         ]);
+        if (!empty($data['id'])) {
+            if (trim((string) $data['wechat_public_key_id']) === '') {
+                unset($data['wechat_public_key_id']);
+            }
+            if (trim((string) $data['wechat_public_key']) === '') {
+                unset($data['wechat_public_key']);
+            }
+        }
 
         $this->service->save($data);
 

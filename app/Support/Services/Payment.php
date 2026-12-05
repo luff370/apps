@@ -60,6 +60,7 @@ class Payment
             'mch_secret_key' => $paymentInfo['payment']['api_key'],
             'mch_secret_cert' => str_replace(['-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----', "\n"], '', $paymentInfo['payment']['private_key']),
             'mch_public_cert_path' => storage_path() . $paymentInfo['payment']['mch_public_cert'],
+            'wechat_public_cert_path' => self::wechatPublicCertPath($paymentInfo['payment']),
             'return_url' => $paymentInfo['return_url'] . "/payment/return?order_no=" . $orderNo,
             'notify_url' => $paymentInfo['notify_url'],
             'mp_app_id' => $paymentInfo['pay_type'] == AppPayment::PayTypeH5 ? $paymentInfo['pay_app_id'] : '',
@@ -68,6 +69,23 @@ class Payment
             'pay_channel' => $paymentInfo['pay_channel'],
             'pay_type' => $paymentInfo['pay_type'],
         ];
+    }
+
+    /**
+     * 微信支付公钥。配置后验签不再请求已停用的平台证书接口。
+     */
+    private static function wechatPublicCertPath($payment): array
+    {
+        $keyId = trim((string) ($payment['wechat_public_key_id'] ?? ''));
+        $key = trim((string) ($payment['wechat_public_key'] ?? ''));
+        if ($keyId === '' || $key === '') {
+            return [];
+        }
+        if (!str_contains($key, 'BEGIN PUBLIC KEY')) {
+            $key = storage_path() . $key;
+        }
+
+        return [$keyId => $key];
     }
 
     /**
