@@ -21,6 +21,7 @@ namespace App\Models;
  * @property string $return_url
  * @property string $notify_url
  * @property bool $status
+ * @property string|null $support_version
  *
  * @package App\Models
  */
@@ -52,6 +53,7 @@ class AppPayment extends Model
         'remark',
         'status',
         'sort',
+        'support_version',
     ];
 
     const PayChannelWechat = 'wechat';
@@ -85,6 +87,34 @@ class AppPayment extends Model
             self::PayTypeApp => 'App支付',
             self::PayTypeContact => '联系人',
         ];
+    }
+
+    /**
+     * 未填支持版本时所有客户端都可见。填了之后，客户端版本大于等于该版本才可见。
+     */
+    public static function visibleForVersion(?string $supportVersion, ?string $clientVersion): bool
+    {
+        $supportVersion = self::normalizeVersion($supportVersion);
+        if ($supportVersion === '') {
+            return true;
+        }
+
+        $clientVersion = self::normalizeVersion($clientVersion);
+        if ($clientVersion === '') {
+            return false;
+        }
+
+        return version_compare($clientVersion, $supportVersion, '>=');
+    }
+
+    private static function normalizeVersion(?string $version): string
+    {
+        $version = trim((string) $version);
+        if (str_starts_with(strtolower($version), 'v')) {
+            $version = substr($version, 1);
+        }
+
+        return trim($version);
     }
 
 

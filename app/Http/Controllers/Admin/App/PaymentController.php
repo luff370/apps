@@ -47,6 +47,7 @@ class PaymentController extends Controller
             ['pay_type', ''],
             ['return_url', ''],
             ['remark', ''],
+            ['support_version', ''],
             ['status', 1],
             ['sort', 0],
         ]);
@@ -79,6 +80,11 @@ class PaymentController extends Controller
         if (trim((string) $data['mini_original_id']) === '') {
             unset($data['mini_original_id']);
         }
+        $supportVersion = trim((string) $data['support_version']);
+        if ($supportVersion !== '' && !preg_match('/^\d+(\.\d+){0,3}$/', $supportVersion)) {
+            return $this->fail('支持版本格式不正确，例如 6.5 或 2.6.5');
+        }
+        $data['support_version'] = $supportVersion === '' ? null : $supportVersion;
 
         $this->service->save($data);
 
@@ -151,6 +157,7 @@ class PaymentController extends Controller
                 'notify_url' => $info['notify_url'],
                 'status' => 0,
                 'sort' => $info['sort'] ?? 0,
+                'support_version' => $info['support_version'] ?? null,
             ]
         );
 

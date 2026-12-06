@@ -52,6 +52,7 @@ class PaymentController extends Controller
                 'pay_app_id',
                 'mini_original_id',
                 'mch_id',
+                'support_version',
             ]);
 
         $channelsMap = AppPayment::payChannelMap();
@@ -61,6 +62,9 @@ class PaymentController extends Controller
         $list = [];
         foreach ($payments as $payment) {
             $key = $payment->pay_channel . '_' . $payment->pay_type;
+            if (!AppPayment::visibleForVersion($payment->support_version, $this->getAppVersion())) {
+                continue;
+            }
             if (isset($seen[$key])) {
                 continue;
             }
