@@ -56,13 +56,15 @@ App 侧接口与现有接口一样，携带 Device-Env。创建订单和生成�
 `POST /api/payment/mini/url-link`，携带 Device-Env 和创建订单时的登录态。
 
 ```json
-{ "order_no": "202412030154001234" }
+{ "order_no": "202412030154001234", "env_version": "trial" }
 ```
+
+可选字段 `env_version` 指定目标小程序版本：`release` 正式版（省略时默认），`trial` 体验版，`develop` 开发版。其他值返回业务错误。版本选择仅在微信外打开链接时生效，测试账号需有对应版本的访问权限。响应中的 `data.env_version` 是后端发给微信的目标版本。
 
 成功响应示例（链接为示意值）：
 
 ```json
-{ "status": 200, "msg": "success", "data": { "url_link": "https://wxaurl.cn/example" } }
+{ "status": 200, "msg": "success", "data": { "url_link": "https://wxaurl.cn/example", "env_version": "trial" } }
 ```
 
 App 使用系统打开 HTTPS 链接的能力打开 `data.url_link`。后端已将订单号写入页面参数，客户端无需拼接。链接有效期为 1 天，过期后可为自己的未支付订单重新申请。接口返回失败时展示 `msg`。用户手动切回 App 后按第 5 节查单，不依赖 SDK 回跳。

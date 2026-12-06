@@ -74,7 +74,7 @@ class WechatMiniSession
         return (string) $body['openid'];
     }
 
-    public static function urlLink(string $appId, string $secret, string $orderNo): string
+    public static function urlLink(string $appId, string $secret, string $orderNo, string $envVersion = 'release'): string
     {
         $appId = trim($appId);
         $secret = trim($secret);
@@ -116,6 +116,7 @@ class WechatMiniSession
                 [
                     'path' => AppPayment::MiniPayPath,
                     'query' => http_build_query(['order_no' => $orderNo]),
+                    'env_version' => $envVersion,
                     'expire_type' => 1,
                     'expire_interval' => 1,
                 ]

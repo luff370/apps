@@ -267,6 +267,10 @@ class PaymentController extends Controller
             Log::warning('微信小程序链接缺少订单号', ['app_id' => $this->getAppId()]);
             return $this->fail('请提供订单号');
         }
+        $envVersion = $request->input('env_version', 'release');
+        if (!in_array($envVersion, ['release', 'trial', 'develop'], true)) {
+            return $this->fail('env_version 仅支持 release、trial 或 develop');
+        }
         $orderNo = trim($orderNo);
 
         $order = MemberOrder::query()
@@ -291,9 +295,9 @@ class PaymentController extends Controller
         }
 
         $channel = $this->miniPaymentChannel($order);
-        $link = WechatMiniSession::urlLink((string) $channel->pay_app_id, (string) $channel->app_secret, $order->order_no);
+        $link = WechatMiniSession::urlLink((string) $channel->pay_app_id, (string) $channel->app_secret, $order->order_no, $envVersion);
 
-        return $this->success(['url_link' => $link]);
+        return $this->success(['url_link' => $link, 'env_version' => $envVersion]);
     }
 
     private function miniPaymentChannel(MemberOrder $order): AppPayment
