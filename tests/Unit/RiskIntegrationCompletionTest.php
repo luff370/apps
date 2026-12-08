@@ -480,7 +480,13 @@ class RiskIntegrationCompletionTest extends TestCase
             'occurred_at' => '2026-10-30 11:00:00', 'received_at' => '2026-10-30 11:00:00']);
         $query = app(\App\Services\Risk\PublishingQuery::class);
         $this->assertCount(1, $query->matched('2026-10-30', '2026-10-30')->get());
-        DB::table('app_version_plan_tasks')->insert($task);
+        DB::table('app_version_plans')->insert(['id' => 2, 'app_id' => 1]);
+        DB::table('app_version_plan_tasks')->insert(['plan_id' => 2, 'version' => 'v1.0'] + $task);
+        DB::table('app_version_plan_tasks')->insert(['submitted_at' => '2026-10-30 09:00:00'] + $task);
+        $this->assertCount(0, $query->matched('2026-10-30', '2026-10-30')->get());
+        DB::table('risk_access_facts')->update(['occurred_at' => '2026-10-30 10:00:59']);
+        $this->assertSame([3], $query->matched('2026-10-30', '2026-10-30')->get()->pluck('matched_task_id')->all());
+        DB::table('risk_access_facts')->update(['occurred_at' => '2026-10-30 10:01:00']);
         $this->assertCount(0, $query->matched('2026-10-30', '2026-10-30')->get());
         DB::table('app_version_plan_tasks')->where('id', 2)->delete();
         DB::table('app_version_plan_tasks')->update(['status' => '被拒']);

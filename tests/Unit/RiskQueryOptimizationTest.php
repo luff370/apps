@@ -317,6 +317,15 @@ class RiskQueryOptimizationTest extends TestCase
         $aggregate = $query->aggregates('2026-10-01', '2026-10-30', null, '', 5005);
         $this->assertSame(1, (int) $aggregate[0]['test_count']);
         $this->assertSame(1, (int) $aggregate[0]['other_count']);
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $board = $query->boardPage('2026-10-01', '2026-10-30', null, '', 5005, 1, 1);
+        $this->assertCount(2, DB::getQueryLog());
+        DB::disableQueryLog();
+        $this->assertSame($aggregate, $board['aggregates']);
+        $this->assertSame($first['list'], $board['list']);
+        $this->assertSame($first['count'], $board['count']);
+        $this->assertTrue($board['has_more']);
         \Carbon\Carbon::setTestNow();
     }
 }

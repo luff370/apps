@@ -3,6 +3,8 @@
 namespace App\Services\Risk;
 
 use Carbon\Carbon;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\JoinClause;
 use Illuminate\Support\Facades\DB;
 
 /** One canonical matching query shared by full-range counts and detail pagination. */
@@ -13,11 +15,46 @@ class PublishingQuery
         return "CASE WHEN LOWER(SUBSTR($column,1,1)) = 'v' THEN SUBSTR($column,2) ELSE $column END";
     }
 
-    public function matched(string $start, string $end, ?int $monitorId = null, string $channel = '', ?int $anchorId = null)
+    private function taskWindows(string $end, string $channel): Builder
+    {
+        $attempts = DB::table('app_version_plan_tasks as t')
+            ->join('app_version_plans as p', 'p.id', '=', 't.plan_id')
+            ->where('t.submitted_at', '<=', $end)
+            ->when($channel !== '', fn (Builder $query) => $query->where('t.market_channel', $channel))
+            ->select('p.app_id', 't.market_channel', 't.submitted_at')
+            ->selectRaw($this->version('t.version').' as match_version')
+            ->selectRaw('CASE WHEN COUNT(*) = 1 THEN MIN(t.id) END as task_id')
+            ->groupBy('p.app_id', 't.market_channel', 'match_version', 't.submitted_at');
+
+        // Ambiguous submissions still end the preceding window, but cannot own events.
+        return DB::query()->fromSub($attempts, 'attempt')
+            ->leftJoinSub($attempts, 'following', function (JoinClause $join) {
+                $join->on('following.app_id', '=', 'attempt.app_id')
+                    ->on('following.market_channel', '=', 'attempt.market_channel')
+                    ->on('following.match_version', '=', 'attempt.match_version')
+                    ->on('following.submitted_at', '>', 'attempt.submitted_at');
+            })
+            ->whereNotNull('attempt.task_id')
+            ->select('attempt.task_id', 'attempt.app_id', 'attempt.market_channel', 'attempt.match_version', 'attempt.submitted_at')
+            ->selectRaw('MIN(following.submitted_at) as next_submitted_at')
+            ->groupBy('attempt.task_id', 'attempt.app_id', 'attempt.market_channel', 'attempt.match_version', 'attempt.submitted_at');
+    }
+
+    public function matched(string $start, string $end, ?int $monitorId = null, string $channel = '', ?int $anchorId = null): Builder
     {
         $from = Carbon::parse($start, 'Asia/Shanghai')->startOfDay();
         $to = Carbon::parse($end, 'Asia/Shanghai')->addDay()->startOfDay()->min(Carbon::now('Asia/Shanghai'));
-        $facts = DB::table('risk_access_facts as f')->where('f.occurred_at', '>=', $from->toDateTimeString())->where('f.occurred_at', '<=', $to->toDateTimeString());
+        $facts = DB::table('risk_access_facts as f')
+            ->joinSub($this->taskWindows($to->toDateTimeString(), $channel), 'attempt', function (JoinClause $join) {
+                $join->on('f.app_id', '=', 'attempt.app_id')
+                    ->on('f.market_channel', '=', 'attempt.market_channel')
+                    ->whereRaw($this->version('f.version_name').' = attempt.match_version')
+                    ->on('f.occurred_at', '>=', 'attempt.submitted_at')
+                    ->where(fn ($end) => $end->whereNull('attempt.next_submitted_at')->orWhereColumn('f.occurred_at', '<', 'attempt.next_submitted_at'));
+            })
+            ->where('f.occurred_at', '>=', $from->toDateTimeString())
+            ->where('f.occurred_at', '<=', $to->toDateTimeString())
+            ->where(fn (Builder $q) => $q->whereIn('f.event_type', ['login', 'access', 'guard'])->orWhereIn('f.decision', ['verify', 'limit', 'block']));
         if ($anchorId !== null) {
             $facts->where('f.id', '<=', $anchorId);
         }
@@ -28,22 +65,7 @@ class PublishingQuery
             ->where(fn ($q) => $q->where('m.app_id', 0)->orWhereColumn('m.app_id', 'f.app_id'))
             ->where(fn ($q) => $q->whereColumn('m.account', 'f.account')->orWhereColumn('m.account', 'f.phone'))
             ->orderByDesc('m.app_id')->orderBy('m.id')->limit(1);
-        $candidate = DB::table('app_version_plan_tasks as t')->join('app_version_plans as p', 'p.id', '=', 't.plan_id')
-            ->select('t.id')->whereColumn('p.app_id', 'f.app_id')->whereColumn('t.market_channel', 'f.market_channel')
-            ->whereRaw($this->version('t.version').' = '.$this->version('f.version_name'))
-            ->whereColumn('t.submitted_at', '<=', 'f.occurred_at')
-            ->whereNotExists(function ($q) {
-                $q->selectRaw('1')->from('app_version_plan_tasks as other')->join('app_version_plans as op', 'op.id', '=', 'other.plan_id')
-                    ->whereColumn('op.app_id', 'p.app_id')->whereColumn('other.market_channel', 't.market_channel')
-                    ->whereRaw($this->version('other.version').' = '.$this->version('t.version'))
-                    ->whereColumn('other.submitted_at', 't.submitted_at')->whereColumn('other.id', '<>', 't.id');
-            })->whereNotExists(function ($q) {
-                $q->selectRaw('1')->from('app_version_plan_tasks as newer')->join('app_version_plans as np', 'np.id', '=', 'newer.plan_id')
-                    ->whereColumn('np.app_id', 'p.app_id')->whereColumn('newer.market_channel', 't.market_channel')
-                    ->whereRaw($this->version('newer.version').' = '.$this->version('t.version'))
-                    ->whereColumn('newer.submitted_at', '>', 't.submitted_at')->whereColumn('newer.submitted_at', '<=', 'f.occurred_at');
-            })->orderByDesc('t.submitted_at')->limit(1);
-        $facts->select('f.*')->selectSub($monitors, 'monitor_id')->selectSub($candidate, 'matched_task_id');
+        $facts->select('f.*', 'attempt.task_id as matched_task_id')->selectSub($monitors, 'monitor_id');
         $q = DB::query()->fromSub($facts, 'facts')->join('app_version_plan_tasks as task', 'task.id', '=', 'facts.matched_task_id');
         $test = "facts.monitor_id IS NOT NULL AND facts.event_type IN ('login','access')";
         $listedEnd = DB::connection()->getDriverName() === 'sqlite'
@@ -80,7 +102,12 @@ class PublishingQuery
 
     public function aggregates(string $start, string $end, ?int $monitorId = null, string $channel = '', ?int $anchorId = null): array
     {
-        $base = DB::query()->fromSub($this->matched($start, $end, $monitorId, $channel, $anchorId), 'matched');
+        return $this->aggregateRows($this->matched($start, $end, $monitorId, $channel, $anchorId));
+    }
+
+    private function aggregateRows(Builder $matched): array
+    {
+        $base = DB::query()->fromSub($matched, 'matched');
         $concat = DB::connection()->getDriverName() === 'sqlite' ? "app_id || ':' || user_id" : "CONCAT(app_id, ':', user_id)";
         $identity = "CASE WHEN category = 'test' THEN CAST(monitor_id AS CHAR) WHEN user_id IS NOT NULL AND user_id <> '' THEN $concat WHEN device_identity <> '' THEN device_identity ELSE NULL END";
 
@@ -106,11 +133,29 @@ class PublishingQuery
             $query->where('category', $category);
         }
         $count = $category === 'all' ? (int) $counts->sum() : (int) ($counts[$category] ?? 0);
-        $rows = $query->orderByDesc('occurred_at')->orderByDesc('id')->forPage(max(1, $page), max(1, min(1000, $limit)))->get();
-
-        return ['list' => $rows->map(fn ($r) => $this->present($r))->all(), 'count' => $count,
+        return ['list' => $this->eventRows($query, $page, $limit), 'count' => $count,
             'category_counts' => ['all' => (int) $counts->sum(), 'test' => (int) ($counts['test'] ?? 0), 'other' => (int) ($counts['other'] ?? 0)],
             'has_more' => $page * $limit < $count];
+    }
+
+    public function boardPage(string $start, string $end, ?int $monitorId, string $channel, int $anchorId, int $page, int $limit): array
+    {
+        $query = $this->matched($start, $end, $monitorId, $channel, $anchorId);
+        $aggregates = $this->aggregateRows($query);
+        $count = (int) array_sum(array_column($aggregates, 'event_count'));
+
+        return [
+            'aggregates' => $aggregates,
+            'count' => $count,
+            'list' => ($page - 1) * $limit < $count ? $this->eventRows($query, $page, $limit) : [],
+            'has_more' => $page * $limit < $count,
+        ];
+    }
+
+    private function eventRows(Builder $query, int $page, int $limit): array
+    {
+        return $query->orderByDesc('occurred_at')->orderByDesc('id')->forPage($page, $limit)->get()
+            ->map(fn ($row) => $this->present($row))->all();
     }
 
     public function present(object $row): array

@@ -61,13 +61,11 @@ class PublishingMonitorService
         }
         $filter = ['start' => $start, 'end' => $end, 'account_id' => $accountId ?? '', 'channel' => $channel, 'catalog' => hash('sha256', json_encode([$allAccounts, $planPayload]))];
         $position = RiskQueryCursor::decode($cursor, $filter);
-        $page = $position['before'] ?? 1;
+        $page = max(1, $position['before'] ?? 1);
         $anchorId = $position['anchor'] ?? (int) DB::table('risk_access_facts')->max('id');
         $limit = max(1, min(1000, $limit));
         $query = app(PublishingQuery::class);
-        $eventPage = $query->page($start, $end, $accountId, $channel, $page, $limit, null, 'all', $anchorId);
-        $events = $eventPage['list'];
-        $aggregates = $query->aggregates($start, $end, $accountId, $channel, $anchorId);
+        $eventPage = $query->boardPage($start, $end, $accountId, $channel, $anchorId, $page, $limit);
         $candidateCount = $query->candidateCount($start, $end, $accountId, $channel, $anchorId);
         $ledgerComplete = app(RiskLedgerService::class)->caughtUp();
 
@@ -76,8 +74,8 @@ class PublishingMonitorService
             'timezone' => 'Asia/Shanghai',
             'complete' => $ledgerComplete && ! $eventPage['has_more'],
             'aggregates_complete' => $ledgerComplete,
-            'aggregates' => $aggregates,
-            'unmatched_count' => max(0, $candidateCount - (int) $eventPage['count']),
+            'aggregates' => $eventPage['aggregates'],
+            'unmatched_count' => max(0, $candidateCount - $eventPage['count']),
             'anchor_id' => (string) $anchorId,
             'has_more' => $eventPage['has_more'],
             'next_cursor' => $eventPage['has_more'] ? RiskQueryCursor::encode($filter, $anchorId, $page + 1) : null,
@@ -89,7 +87,7 @@ class PublishingMonitorService
             ])->values(),
             'apps' => array_values($apps),
             'plans' => $planPayload,
-            'events' => $events,
+            'events' => $eventPage['list'],
             'count' => count($apps),
         ];
     }

@@ -7,6 +7,7 @@ use App\Models\AppAdRevenueDaily;
 use App\Models\MemberOrder;
 use App\Models\SubscriptionOrder;
 use App\Models\SystemApp;
+use App\Models\SystemPayment;
 use App\Models\User;
 use App\Models\UserAccessLog;
 use App\Models\UserStatistic;
@@ -72,8 +73,7 @@ class OperationStatisticsService
         }
 
         $paidUsers = (clone $paidOrderQuery)->distinct('user_id')->count('user_id');
-        $paidCount = (clone $paidOrderQuery)->count();
-        $paidAmount = $this->paidMemberOrderAmount(clone $paidOrderQuery);
+        $paymentAccountStats = $this->paymentAccountStats($paidOrderQuery);
 
         $trialUsers = $this->trialUsers($start, $end, $rechargeFilter);
         $renew = $this->renewStats($start, $end, $rechargeFilter);
@@ -91,8 +91,9 @@ class OperationStatisticsService
             'order_rate' => $this->rate($orderUsers, $activeUsers),
             'order_conversion_rate' => $this->rate($orderUsers, $activeUsers),
             'paid_users' => $paidUsers,
-            'paid_count' => $paidCount,
-            'paid_amount' => $paidAmount,
+            'paid_count' => array_sum(array_column($paymentAccountStats, 'paid_count')),
+            'paid_amount' => $this->money(array_sum(array_column($paymentAccountStats, 'paid_amount'))),
+            'payment_account_stats' => $paymentAccountStats,
             'pay_rate' => $this->rate($paidUsers, $activeUsers),
             'pay_conversion_rate' => $this->rate($paidUsers, $orderUsers),
             'trial_users' => $trialUsers,
@@ -1139,6 +1140,44 @@ class OperationStatisticsService
     private function paidMemberOrderAmount(Builder $query): float
     {
         return $this->money($query->selectRaw($this->sumNetPayPriceSql('amount'))->value('amount') ?? 0);
+    }
+
+    private function paymentAccountStats(Builder $query): array
+    {
+        $rows = $query
+            ->selectRaw("NULLIF(NULLIF(TRIM(mch_id), ''), '0') as account_no")
+            ->selectRaw("COALESCE(pay_type, '') as account_pay_type")
+            ->selectRaw('COUNT(*) as paid_count')
+            ->selectRaw($this->sumNetPayPriceSql('paid_amount'))
+            ->groupBy('account_no', 'account_pay_type')
+            ->orderByDesc('paid_count')
+            ->orderBy('account_no')
+            ->orderBy('account_pay_type')
+            ->get();
+
+        $accountNos = $rows->pluck('account_no')->filter()->unique()->values();
+        $payments = $accountNos->isEmpty() ? collect() : SystemPayment::query()
+            ->with('merchant:id,name')
+            ->whereIn('mch_id', $accountNos)
+            ->orderBy('id')
+            ->get(['type', 'mch_id', 'mer_id', 'name'])
+            ->keyBy(fn (SystemPayment $payment) => $payment->type . ':' . $payment->mch_id);
+        $payTypeNames = MemberOrder::payTypeMap();
+
+        return $rows->map(function (MemberOrder $row) use ($payments, $payTypeNames) {
+            $accountNo = (string)$row->account_no;
+            $payType = $row->account_pay_type;
+            $payment = $payments->get($payType . ':' . $accountNo);
+            $subject = trim((string)$payment?->merchant?->name) ?: trim((string)$payment?->name);
+
+            return [
+                'pay_merchant_subject' => $subject ?: '未识别收款账户',
+                'pay_merchant_no' => $accountNo,
+                'pay_type_name' => $payTypeNames[$payType] ?? $payType,
+                'paid_count' => (int)$row->paid_count,
+                'paid_amount' => $this->money($row->paid_amount),
+            ];
+        })->all();
     }
 
     private function sumNetPayPriceSql(string $alias): string
