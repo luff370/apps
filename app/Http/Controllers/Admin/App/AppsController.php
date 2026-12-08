@@ -82,6 +82,19 @@ class AppsController extends Controller
         if (!$data['mer_id']) {
             return $this->fail('请选择应用所属公司主体');
         }
+
+        if (request()->has('beian_hao')) {
+            $beianHao = request()->input('beian_hao') ?? '';
+            if (!is_string($beianHao)) {
+                return $this->fail('备案号必须为文本');
+            }
+            $beianHao = trim($beianHao);
+            if (mb_strlen($beianHao) > 64) {
+                return $this->fail('备案号不能超过64个字符');
+            }
+            $data['beian_hao'] = $beianHao;
+        }
+
         $this->service->save($data);
 
         return $this->success('保存成功');

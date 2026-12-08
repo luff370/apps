@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Builder;
  * @property int $id
  * @property int $mer_id
  * @property string $name
+ * @property string $beian_hao
  * @property string $url
  * @property string $logo
  * @property array|null $wechat
@@ -51,6 +52,7 @@ class SystemApp extends Model
         'mer_id',
         'name',
         'package_name',
+        'beian_hao',
         'logo',
         'platform',
         'markets',
