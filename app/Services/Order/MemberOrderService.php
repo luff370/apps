@@ -42,14 +42,23 @@ class MemberOrderService extends Service
             return $orderNo;
         }
 
+        $order = $this->orderAttributes($productInfo, $userId, $orderNo);
+        MemberOrder::query()->create($order);
+        logger()->info("会员订单创建成功", $order);
+
+        return $orderNo;
+    }
+
+    public function orderAttributes(MemberProduct $productInfo, int $userId, string $orderNo): array
+    {
         $order = [
-            'app_id' => $this->getAppId(),
+            'app_id' => $productInfo->app_id,
             'user_id' => $userId,
             'type' => $productInfo['is_subscribe'] == 1 ? MemberOrder::TYPE_SUBSCRIBE : MemberOrder::TYPE_SINGLE_PURCHASE, // 购买类别
             'order_no' => $orderNo,
             'member_type' => $productInfo['validity_type'],
             'quantity' => $productInfo['validity'],
-            'product_id' => $productId,
+            'product_id' => $productInfo->id,
             'product_name' => $productInfo['name'],
             'product_price' => $productInfo['price'],
             'member_price' => $productInfo['price'],
@@ -64,10 +73,7 @@ class MemberOrderService extends Service
             }
         }
 
-        MemberOrder::query()->create($order);
-        logger()->info("会员订单创建成功", $order);
-
-        return $orderNo;
+        return $order;
     }
 
     /**

@@ -44,6 +44,7 @@ class Kernel extends ConsoleKernel
 
         // 每天1:00执行订阅用户状态检测定时任务
         $schedule->command('subscriptions:check')->dailyAt('01:00');
+        $schedule->command('wechat-virtual-pay:reconcile')->everyMinute()->withoutOverlapping(2);
 
         // 每天00:00执行用户会员状态变更定时任务
         $schedule->command('app:member-status-auto-update')->dailyAt('00:00');

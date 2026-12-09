@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Services\Service;
 use App\Models\MemberOrder;
 use App\Exceptions\ApiException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class PaymentService extends Service
@@ -18,15 +19,17 @@ class PaymentService extends Service
     {
         Log::info("支付成功，更改订单状态", ['orderNo' => $orderNo, 'tradeNo' => $tradeNo, 'amount' => $amount]);
 
-        $order = MemberOrder::query()->where('order_no', $orderNo)->first();
-        if (!$order) {
-            throw new ApiException('订单获取失败');
-        }
-
         try {
-            \DB::beginTransaction();
-            if ($order['pay_status'] != MemberOrder::PAY_STATUS_PAID) {
-                $member = User::query()->where('id', $order->user_id)->first();
+            DB::transaction(function () use ($orderNo, $tradeNo, $amount, $payment) {
+                $order = MemberOrder::query()->where('order_no', $orderNo)->lockForUpdate()->first();
+                if (!$order) {
+                    throw new ApiException('订单获取失败');
+                }
+                if ($order->pay_status === MemberOrder::PAY_STATUS_PAID) {
+                    return;
+                }
+
+                $member = User::query()->where('id', $order->user_id)->lockForUpdate()->first();
                 if (!$member) {
                     throw new ApiException('用户信息获取失败');
                 }
@@ -69,11 +72,9 @@ class PaymentService extends Service
                 $member->expires_date = $overdueTime->toDateTimeString();
                 $member->save();
 
-                \DB::commit();
-                Log::info("会员订单支付成功回调处理成功：" . $orderNo, $member->toArray());
-            }
+                Log::info('会员订单支付成功回调处理成功', ['order_no' => $orderNo]);
+            });
         } catch (\Exception $exception) {
-            \DB::rollBack();
             Log::error('会员订单支付成功回调处理失败：' . $exception->getMessage());
             throw new ApiException($exception->getMessage());
         }

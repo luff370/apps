@@ -23,6 +23,11 @@ Route::prefix('payment')->group(function (\Illuminate\Routing\Router $route) {
     $route->get('/return', 'PaymentController@payReturn');
     // 小程序内下单：wx.login 的 code 换 openid 后走 JSAPI，不走 App 的 Device-Env 和登录态。
     $route->post('/mini/prepay', 'PaymentController@miniPrepay');
+    $route->prefix('mini/virtual')->withoutMiddleware(\App\Http\Middleware\ApiObfuscationMiddleware::class)->group(function () use ($route) {
+        $route->post('prepay', 'WechatVirtualPayController@prepay')->middleware('throttle:30,1,wechat-virtual-prepay');
+        $route->post('status', 'WechatVirtualPayController@miniStatus')->middleware('throttle:60,1,wechat-virtual-status');
+        $route->match(['get', 'post'], 'notify/{appId}', 'WechatVirtualPayController@notify');
+    });
 });
 
 // 用户行为上报是独立 JSON 协议，不读取 Device-Env。
@@ -61,6 +66,10 @@ Route::middleware($deviceEnv)->group(function () {
         // 订单支付，同步验证
         $route->middleware(['token_auth'])->group(function (\Illuminate\Routing\Router $route) {
             $route->post('mini/url-link', 'PaymentController@miniUrlLink');
+            $route->post('mini/virtual/order', 'WechatVirtualPayController@order');
+            $route->post('mini/virtual/url-link', 'WechatVirtualPayController@urlLink');
+            $route->post('mini/virtual/order-status', 'WechatVirtualPayController@orderStatus');
+            $route->post('mini/virtual/entitlements', 'WechatVirtualPayController@entitlements');
             $route->post('order', 'PaymentController@orderPay');
             $route->post('/apple/verify', 'PayCallbackController@applePayVerify');
             $route->post('/google/verify', 'PayCallbackController@googlePayVerify');
