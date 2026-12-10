@@ -610,8 +610,10 @@ class UserServices extends Service
         $f[] = Form::input('password', '登录密码')->type('password')->placeholder('不改密码请留空');
         $f[] = Form::input('nickname', '昵称', $user['nickname'])->disabled(false);
         $f[] = Form::radio('is_vip', '用户类型', (int) $user['is_vip'])->options([['value' => 0, 'label' => '普通用户'], ['value' => 1, 'label' => '会员用户']]);
-        $f[] = Form::input('overdue_time', '会员到期日期', $user['overdue_time'] > 0 ? date('Y-m-d', $user['overdue_time']) : '')
-            ->placeholder('请输入到期日期，格式为 YYYY-MM-DD');
+        $f[] = Form::createComponent('member-expiry-date')
+            ->field('overdue_time')
+            ->title('会员到期日期')
+            ->value($user['overdue_time'] > 0 ? date('Y-m-d', $user['overdue_time']) : '');
         $f[] = Form::select('app_id', '所属应用', $user['app_id'])->options(FormOptions::systemApps())->disabled(true);
         $f[] = Form::input('app_version', '版本号', $user['app_version'])->disabled(true);
         $f[] = Form::input('platform', '渠道', $user['platform'])->disabled(true);

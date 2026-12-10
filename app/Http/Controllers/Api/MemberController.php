@@ -4,9 +4,11 @@ namespace App\Http\Controllers\Api;
 
 use Illuminate\Http\Request;
 use App\Models\MemberProduct;
+use App\Models\MemberOrder;
 use App\Models\UserWithdrawal;
 use App\Exceptions\RequestException;
 use App\Services\Order\MemberOrderService;
+use App\Services\Order\WechatVirtualOrderService;
 
 class MemberController extends Controller
 {
@@ -61,8 +63,16 @@ class MemberController extends Controller
     /**
      * @throws RequestException
      */
-    public function order(Request $request, MemberOrderService $orderService): \Illuminate\Http\JsonResponse
+    public function order(Request $request, MemberOrderService $orderService, WechatVirtualOrderService $virtualOrders): \Illuminate\Http\JsonResponse
     {
+        if ($request->input('pay_type') === MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL) {
+            $input = $request->validate(['product_id' => 'required|integer|min:1', 'request_id' => 'sometimes|required|uuid']);
+            $requestId = isset($input['request_id']) ? strtolower($input['request_id']) : null;
+            $order = $virtualOrders->create((int) $this->getAppId(), authUserId(), $input['product_id'], $requestId);
+
+            return $this->success(['order_no' => $order->order_no, 'payment_token' => $virtualOrders->newPaymentToken($order)]);
+        }
+
         $productId = $request->get('product_id');
 
         $orderNo = $orderService->createOrder(authUserId(), $productId);

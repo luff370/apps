@@ -68,6 +68,8 @@ class MemberOrder extends BaseModel
     const PAY_STATUS_UNPAID = 'unpaid';
     const PAY_STATUS_PAID = 'paid';
     const PAY_STATUS_FIELD = 'payment_failed';
+    const PAY_STATUS_CLOSED = 'closed';
+    const PAY_SOURCE_WECHAT_VIRTUAL = 'mini_virtual';
 
     const MEMBER_STATUS_ACTIVE = 'active';
     const MEMBER_STATUS_EXPIRED = 'expired';
@@ -96,7 +98,12 @@ class MemberOrder extends BaseModel
         'purchase_date' => 'datetime',
         'expires_date' => 'datetime',
         'is_trial_period' => 'bool',
+        'wechat_virtual_env' => 'int',
+        'wechat_virtual_signed_at' => 'datetime',
+        'wechat_virtual_next_check_at' => 'datetime',
     ];
+
+    protected $hidden = ['wechat_virtual_openid', 'wechat_virtual_request_id'];
 
     protected $fillable = [
         'app_id',
@@ -133,6 +140,12 @@ class MemberOrder extends BaseModel
         'version',
         'ip',
         'region',
+        'wechat_virtual_request_id',
+        'wechat_virtual_mini_app_id',
+        'wechat_virtual_offer_id',
+        'wechat_virtual_env',
+        'wechat_virtual_product_id',
+        'wechat_virtual_entitlement',
     ];
 
     public static function typeMap()
@@ -172,6 +185,7 @@ class MemberOrder extends BaseModel
         return [
             'unpaid' => '未支付',
             'payment_failed' => '支付失败',
+            'closed' => '已关闭',
             'paid' => '已支付',
         ];
     }
@@ -182,6 +196,7 @@ class MemberOrder extends BaseModel
         return [
             'unpaid' => 'default',
             'payment_failed' => 'error',
+            'closed' => 'default',
             'paid' => 'success',
         ];
     }

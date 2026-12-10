@@ -10,6 +10,7 @@ use App\Exceptions\ApiException;
 use App\Support\Services\Payment;
 use App\Support\Services\WechatMiniSession;
 use App\Services\Order\PaymentService;
+use App\Services\Order\WechatVirtualOrderService;
 use Illuminate\Support\Facades\Log;
 use Psr\Http\Message\ResponseInterface;
 use Yansongda\Artful\Exception\InvalidResponseException;
@@ -113,6 +114,9 @@ class PaymentController extends Controller
                 $order = MemberOrder::query()->where('order_no', $orderNo)->first();
                 if (!$order) {
                     throw new ApiException("订单不存在,请确认订单号是否正确");
+                }
+                if ($order->pay_source === MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL) {
+                    throw new ApiException('请使用小程序虚拟支付');
                 }
 
                 if ($order['pay_status'] == MemberOrder::PAY_STATUS_PAID) {
@@ -264,7 +268,7 @@ class PaymentController extends Controller
         return view('payment.h5', compact('body'));
     }
 
-    public function miniUrlLink(Request $request)
+    public function miniUrlLink(Request $request, WechatVirtualOrderService $virtualOrders)
     {
         $orderNo = $request->input('order_no');
         if (!is_string($orderNo) || trim($orderNo) === '') {
@@ -298,8 +302,12 @@ class PaymentController extends Controller
             return $this->fail('订单已支付，请勿重复支付');
         }
 
-        $channel = $this->miniPaymentChannel($order);
-        $link = WechatMiniSession::urlLink((string) $channel->pay_app_id, (string) $channel->app_secret, $order->order_no, $envVersion);
+        if ($order->pay_source === MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL) {
+            $link = $virtualOrders->urlLink($order, $envVersion);
+        } else {
+            $channel = $this->miniPaymentChannel($order);
+            $link = WechatMiniSession::urlLink((string) $channel->pay_app_id, (string) $channel->app_secret, $order->order_no, $envVersion);
+        }
 
         return $this->success(['url_link' => $link, 'env_version' => $envVersion]);
     }
@@ -366,6 +374,10 @@ class PaymentController extends Controller
      */
     private function payByWechatMini(MemberOrder $order, string $code)
     {
+        if ($order->pay_source === MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL) {
+            throw new ApiException('请使用小程序虚拟支付');
+        }
+
         $paymentInfo = $this->miniPaymentChannel($order);
         $miniAppId = trim((string) $paymentInfo->pay_app_id);
         $secret = trim((string) $paymentInfo->app_secret);

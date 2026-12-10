@@ -71,7 +71,11 @@ class ProductController extends Controller
 
         logger()->info('---product---', $data);
 
-        $this->service->save($data);
+        $virtual = $request->validate([
+            'wechat_virtual_product_id' => 'nullable|string|max:128',
+            'wechat_virtual_entitlement' => 'nullable|string|max:128',
+        ]);
+        $this->service->save($data + $virtual);
 
         return $this->success('保存成功');
     }

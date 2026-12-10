@@ -6,7 +6,6 @@ use App\Exceptions\ApiException;
 use App\Models\MemberOrder;
 use App\Models\MemberProduct;
 use App\Models\User;
-use App\Models\WechatVirtualOrder;
 use App\Support\Services\Payment;
 use App\Support\Services\WechatMiniSession;
 use App\Support\Services\WechatVirtualPay;
@@ -15,6 +14,8 @@ use Illuminate\Support\Facades\DB;
 
 class WechatVirtualOrderService
 {
+    private const ORDER_NUMBER_LENGTH = 20;
+
     public function __construct(
         private WechatVirtualPay $wechat,
         private MemberOrderService $memberOrders,
@@ -22,10 +23,11 @@ class WechatVirtualOrderService
     ) {
     }
 
-    public function create(int $appId, int $userId, int $productId, string $requestId): WechatVirtualOrder
+    public function create(int $appId, int $userId, int $productId, ?string $requestId): MemberOrder
     {
-        $request = ['app_id' => $appId, 'user_id' => $userId, 'request_id' => $requestId];
-        $existing = WechatVirtualOrder::query()->where($request)->first();
+        $identity = ['app_id' => $appId, 'user_id' => $userId];
+        $request = $identity + ['wechat_virtual_request_id' => $requestId];
+        $existing = $requestId === null ? null : MemberOrder::query()->where($request)->first();
         if ($existing) {
             return $this->checkRequestProduct($existing, $productId);
         }
@@ -33,83 +35,74 @@ class WechatVirtualOrderService
         $app = $this->wechat->app($appId);
         $env = $app['env'] ?? 0;
         $this->wechat->appKey($app, $env);
-        $sku = $app['products'][$productId] ?? [];
-        $kind = $sku['kind'] ?? null;
-        $entitlement = $sku['entitlement'] ?? null;
-        if (!in_array($kind, ['member', 'light_pack'], true) || empty($sku['product_id'])
-            || ($kind === 'light_pack' && empty($entitlement))) {
-            throw new ApiException('该商品未开通微信虚拟支付');
-        }
-
         $product = MemberProduct::query()->where('app_id', $appId)->where('is_enable', 1)->find($productId);
-        if (!$product || $product->is_subscribe) {
-            throw new ApiException('该商品不可通过微信虚拟支付单次购买');
+        if (!$product || $product->is_subscribe || !$product->wechat_virtual_product_id) {
+            throw new ApiException('该商品未开通微信虚拟支付单次购买');
         }
-
-        $amount = (int) round($product->price * 100);
-        if ($amount < 1) {
+        if ($this->amountInFen($product->price) < 1) {
             throw new ApiException('商品金额无效');
         }
 
-        $orderNo = 'V' . substr(bin2hex(random_bytes(10)), 0, WechatVirtualOrder::ORDER_NUMBER_LENGTH - 1);
-        $memberOrder = null;
-        if ($kind === 'member') {
-            if (!isset(MemberOrder::memberTypeMap()[$product->validity_type]) || $product->validity < 1) {
-                throw new ApiException('会员商品有效期配置错误');
-            }
-
-            $memberOrder = $this->memberOrders->orderAttributes($product, $userId, $orderNo);
-            $entitlement = null;
+        $entitlement = $product->wechat_virtual_entitlement;
+        if ($entitlement === null
+            && (!isset(MemberOrder::memberTypeMap()[$product->validity_type]) || $product->validity < 1)) {
+            throw new ApiException('会员商品有效期配置错误');
         }
 
-        $attributes = [
-            'order_no' => $orderNo,
-            'product_id' => $productId,
-            'mini_app_id' => $app['mini_app_id'],
-            'offer_id' => (string) $app['offer_id'],
-            'env' => $env,
-            'wechat_product_id' => $sku['product_id'],
-            'product_name' => $product->name,
-            'amount' => $amount,
-            'entitlement' => $entitlement,
-            'member_order' => $memberOrder,
+        $orderNo = 'V' . substr(bin2hex(random_bytes(10)), 0, self::ORDER_NUMBER_LENGTH - 1);
+        $attributes = $this->memberOrders->orderAttributes($product, $userId, $orderNo) + [
+            'pay_type' => Payment::PAY_CHANNEL_WX,
+            'pay_source' => MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL,
+            'currency' => 'CNY',
+            'wechat_virtual_mini_app_id' => $app['mini_app_id'],
+            'wechat_virtual_offer_id' => (string) $app['offer_id'],
+            'wechat_virtual_env' => $env,
+            'wechat_virtual_product_id' => $product->wechat_virtual_product_id,
+            'wechat_virtual_entitlement' => $entitlement,
         ];
+        if ($entitlement !== null) {
+            $attributes['member_type'] = '';
+            $attributes['quantity'] = 0;
+            $attributes['is_permanent'] = 0;
+        }
 
-        return DB::transaction(function () use ($appId, $userId, $productId, $request, $attributes) {
-            $user = User::query()->where('app_id', $appId)->where('is_del', false)->lockForUpdate()->find($userId);
+        return DB::transaction(function () use ($identity, $request, $requestId, $productId, $env, $entitlement, $attributes) {
+            $user = User::query()->where('app_id', $identity['app_id'])->where('is_del', false)
+                ->lockForUpdate()->find($identity['user_id']);
             if (!$user) {
                 throw new ApiException('用户不属于当前应用或已注销');
             }
-            $order = WechatVirtualOrder::query()->where($request)->first();
-            if ($order) {
+            if ($requestId !== null && ($order = MemberOrder::query()->where($request)->first())) {
                 return $this->checkRequestProduct($order, $productId);
             }
 
-            if ($attributes['entitlement'] !== null) {
-                $order = WechatVirtualOrder::query()->where([
-                    'app_id' => $appId,
-                    'user_id' => $userId,
-                    'env' => $attributes['env'],
-                    'entitlement' => $attributes['entitlement'],
-                ])->whereIn('status', [WechatVirtualOrder::PENDING, WechatVirtualOrder::PAID])->first();
-                if ($order?->status === WechatVirtualOrder::PAID) {
+            if ($entitlement !== null) {
+                $orders = $this->lightPackOrders($identity['app_id'], $identity['user_id'], $env)
+                    ->where('wechat_virtual_entitlement', $entitlement);
+                if ((clone $orders)->where('pay_status', MemberOrder::PAY_STATUS_PAID)
+                    ->where('refund_status', '<>', MemberOrder::REFUND_STATUS_REFUNDED)->exists()) {
                     throw new ApiException('该光色包已购买');
                 }
-                if ($order) {
+                if ($order = $orders->where('pay_status', MemberOrder::PAY_STATUS_UNPAID)->first()) {
                     return $order;
                 }
             }
 
-            return WechatVirtualOrder::query()->create($request + $attributes);
+            $order = MemberOrder::query()->make($request + $attributes);
+            $order->pay_status = MemberOrder::PAY_STATUS_UNPAID;
+            $order->save();
+
+            return $order;
         }, 3);
     }
 
-    public function getOwnedOrder(int $appId, int $userId, string $orderNo): WechatVirtualOrder
+    public function getOwnedOrder(int $appId, int $userId, string $orderNo): MemberOrder
     {
-        $order = WechatVirtualOrder::query()->where([
+        $order = MemberOrder::query()->where([
             'app_id' => $appId,
             'user_id' => $userId,
             'order_no' => $orderNo,
+            'pay_source' => MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL,
         ])->first();
         if (!$order) {
             throw new ApiException('订单不存在');
@@ -118,7 +111,7 @@ class WechatVirtualOrderService
         return $order;
     }
 
-    public function getOrderForMiniProgram(string $orderNo, string $token): WechatVirtualOrder
+    public function getOrderForMiniProgram(string $orderNo, string $token): MemberOrder
     {
         [$expires] = explode('.', $token, 2);
         if (!ctype_digit($expires) || (int) $expires <= time()
@@ -126,7 +119,8 @@ class WechatVirtualOrderService
             throw new ApiException('支付凭证无效或已过期');
         }
 
-        $order = WechatVirtualOrder::query()->where('order_no', $orderNo)->first();
+        $order = MemberOrder::query()->where('order_no', $orderNo)
+            ->where('pay_source', MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL)->first();
         if (!$order) {
             throw new ApiException('订单不存在');
         }
@@ -134,18 +128,18 @@ class WechatVirtualOrderService
         return $order;
     }
 
-    public function newPaymentToken(WechatVirtualOrder $order): string
+    public function newPaymentToken(MemberOrder $order): string
     {
         return $this->paymentToken($order->order_no, now()->addHour()->timestamp);
     }
 
-    public function urlLink(WechatVirtualOrder $order, string $version): string
+    public function urlLink(MemberOrder $order, string $version): string
     {
         $this->assertPending($order);
         $app = $this->wechat->appForOrder($order);
 
         return WechatMiniSession::urlLink(
-            $order->mini_app_id,
+            $order->wechat_virtual_mini_app_id,
             $app['mini_app_secret'],
             $order->order_no,
             $version,
@@ -153,12 +147,12 @@ class WechatVirtualOrderService
         );
     }
 
-    public function prepay(WechatVirtualOrder $order, string $code): array
+    public function prepay(MemberOrder $order, string $code): array
     {
         $this->assertPending($order);
         $app = $this->wechat->appForOrder($order);
-        $this->wechat->appKey($app, $order->env);
-        $session = WechatMiniSession::exchangeCode($order->mini_app_id, $app['mini_app_secret'], $code);
+        $this->wechat->appKey($app, $order->wechat_virtual_env);
+        $session = WechatMiniSession::exchangeCode($order->wechat_virtual_mini_app_id, $app['mini_app_secret'], $code);
         if (!is_string($session['session_key']) || $session['session_key'] === '') {
             throw new ApiException('微信登录未返回支付会话，请重新登录');
         }
@@ -166,19 +160,21 @@ class WechatVirtualOrderService
         return DB::transaction(function () use ($order, $session) {
             $locked = $this->lock($order);
             $this->assertPending($locked);
-            if ($locked->openid !== null && $locked->openid !== $session['openid']) {
+            if ($locked->wechat_virtual_openid !== null && $locked->wechat_virtual_openid !== $session['openid']) {
                 throw new ApiException('订单已绑定其他微信用户');
             }
-            if ($locked->entitlement !== null &&
-                $this->entitledOrders($locked->app_id, $locked->user_id, $locked->env)
-                    ->where('entitlement', $locked->entitlement)->exists()) {
+            if ($locked->wechat_virtual_entitlement !== null &&
+                $this->lightPackOrders($locked->app_id, $locked->user_id, $locked->wechat_virtual_env)
+                    ->where('pay_status', MemberOrder::PAY_STATUS_PAID)
+                    ->where('refund_status', '<>', MemberOrder::REFUND_STATUS_REFUNDED)
+                    ->where('wechat_virtual_entitlement', $locked->wechat_virtual_entitlement)->exists()) {
                 throw new ApiException('该光色包已购买');
             }
 
             $data = $this->wechat->paymentData($locked, $session['session_key']);
-            $locked->openid = $session['openid'];
-            $locked->signed_at = now();
-            $locked->next_check_at ??= now()->addMinutes(5);
+            $locked->wechat_virtual_openid = $session['openid'];
+            $locked->wechat_virtual_signed_at = now();
+            $locked->wechat_virtual_next_check_at ??= now()->addMinutes(5);
             $locked->save();
 
             return $data;
@@ -189,8 +185,9 @@ class WechatVirtualOrderService
     {
         $env = config("wechat_virtual_pay.apps.{$appId}.env", 0);
 
-        return $this->entitledOrders($appId, $userId, app()->isProduction() ? 0 : $env)
-            ->distinct()->pluck('entitlement')->all();
+        return $this->lightPackOrders($appId, $userId, app()->isProduction() ? 0 : $env)
+            ->where('pay_status', MemberOrder::PAY_STATUS_PAID)->where('refund_status', '<>', MemberOrder::REFUND_STATUS_REFUNDED)
+            ->distinct()->pluck('wechat_virtual_entitlement')->all();
     }
 
     public function deliverFromPush(string $miniAppId, array $event): void
@@ -198,13 +195,13 @@ class WechatVirtualOrderService
         if (!is_string($event['OutTradeNo'] ?? null)) {
             throw new ApiException('虚拟支付发货通知缺少订单号');
         }
-        $order = WechatVirtualOrder::query()->where([
-            'mini_app_id' => $miniAppId,
+        $order = MemberOrder::query()->where([
+            'wechat_virtual_mini_app_id' => $miniAppId,
             'order_no' => $event['OutTradeNo'],
         ])->first();
         $goods = $event['GoodsInfo'] ?? [];
-        if (!$order || $order->openid === null || $order->openid !== ($event['OpenId'] ?? null)
-            || $order->env !== ($event['Env'] ?? null) || $order->wechat_product_id !== ($goods['ProductId'] ?? null)
+        if (!$order || $order->wechat_virtual_openid === null || $order->wechat_virtual_openid !== ($event['OpenId'] ?? null)
+            || $order->wechat_virtual_env !== ($event['Env'] ?? null) || $order->wechat_virtual_product_id !== ($goods['ProductId'] ?? null)
             || ($goods['Quantity'] ?? null) !== 1
             || (isset($goods['Attach']) && $goods['Attach'] !== $order->order_no)) {
             throw new ApiException('虚拟支付发货通知与订单不匹配');
@@ -214,9 +211,9 @@ class WechatVirtualOrderService
         $this->fulfill($order, $goods['OrigPrice'] ?? null, $goods['ActualPrice'] ?? null, $transactionId, true);
     }
 
-    public function reconcile(WechatVirtualOrder $order): void
+    public function reconcile(MemberOrder $order): void
     {
-        if ($order->openid === null || $order->status === WechatVirtualOrder::CLOSED) {
+        if ($order->wechat_virtual_openid === null || $order->pay_status === MemberOrder::PAY_STATUS_CLOSED) {
             return;
         }
 
@@ -240,86 +237,87 @@ class WechatVirtualOrderService
                 $this->stopChecking($order);
             }
         } elseif (in_array($status, [5, 6, 8], true)) {
-            WechatVirtualOrder::query()->whereKey($order->id)->where('status', WechatVirtualOrder::PENDING)
-                ->update(['status' => WechatVirtualOrder::CLOSED, 'next_check_at' => null]);
+            MemberOrder::query()->whereKey($order->id)->where('pay_status', MemberOrder::PAY_STATUS_UNPAID)
+                ->update(['pay_status' => MemberOrder::PAY_STATUS_CLOSED, 'wechat_virtual_next_check_at' => null]);
             $this->stopChecking($order);
         }
     }
 
     private function fulfill(
-        WechatVirtualOrder $order,
+        MemberOrder $order,
         mixed $originalAmount,
         mixed $paidAmount,
         ?string $transactionId,
         bool $acknowledged
     ): void {
-        if (!is_int($originalAmount) || $originalAmount !== $order->amount
+        if (!is_int($originalAmount) || $originalAmount !== $this->amountInFen($order->member_price)
             || !is_int($paidAmount) || $paidAmount < 0 || $paidAmount > $originalAmount) {
             throw new ApiException('微信虚拟支付金额与订单不匹配');
         }
-        if (app()->isProduction() && $order->env !== 0) {
+        if (app()->isProduction() && $order->wechat_virtual_env !== 0) {
             throw new ApiException('生产环境不处理沙箱订单');
         }
 
         DB::transaction(function () use ($order, $paidAmount, $transactionId, $acknowledged) {
             $locked = $this->lock($order);
-            if ($locked->status === WechatVirtualOrder::CLOSED) {
+            if ($locked->pay_status === MemberOrder::PAY_STATUS_CLOSED) {
                 throw new ApiException('虚拟支付订单已关闭');
             }
-            if ($locked->status !== WechatVirtualOrder::PAID) {
-                if ($locked->member_order !== null) {
-                    MemberOrder::query()->create($locked->member_order + ['paid' => true, 'currency' => 'CNY']);
-                    $this->payments->paySuccessful(
-                        $locked->order_no,
-                        $transactionId ?: $locked->order_no,
-                        $paidAmount / 100,
-                        ['mch_id' => $locked->offer_id, 'pay_channel' => Payment::PAY_CHANNEL_WX, 'pay_type' => 'mini_virtual']
-                    );
-                }
-
-                $locked->status = WechatVirtualOrder::PAID;
-                $locked->paid_at = now();
-                $locked->paid_amount = $paidAmount;
-                $locked->transaction_id = $transactionId ?: null;
-            } elseif ($locked->paid_amount !== $paidAmount) {
+            if ($locked->pay_status !== MemberOrder::PAY_STATUS_PAID) {
+                $this->payments->paySuccessful(
+                    $locked->order_no,
+                    $transactionId ?: $locked->order_no,
+                    $paidAmount / 100,
+                    [
+                        'mch_id' => $locked->wechat_virtual_offer_id,
+                        'pay_channel' => Payment::PAY_CHANNEL_WX,
+                        'pay_type' => MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL,
+                    ]
+                );
+            } elseif ($this->amountInFen($locked->pay_price) !== $paidAmount) {
                 throw new ApiException('微信虚拟支付实付金额不一致');
             }
 
             if ($acknowledged) {
-                $locked->next_check_at = null;
+                $locked->wechat_virtual_next_check_at = null;
             }
             $locked->save();
         }, 3);
     }
 
-    private function stopChecking(WechatVirtualOrder $order): void
+    private function stopChecking(MemberOrder $order): void
     {
-        WechatVirtualOrder::query()->whereKey($order->id)->update(['next_check_at' => null]);
+        MemberOrder::query()->whereKey($order->id)->update(['wechat_virtual_next_check_at' => null]);
     }
 
-    private function lock(WechatVirtualOrder $order): WechatVirtualOrder
+    private function lock(MemberOrder $order): MemberOrder
     {
-        return WechatVirtualOrder::query()->lockForUpdate()->findOrFail($order->id);
+        return MemberOrder::query()->lockForUpdate()->findOrFail($order->id);
     }
 
-    private function entitledOrders(int $appId, int $userId, int $env): Builder
+    private function lightPackOrders(int $appId, int $userId, int $env): Builder
     {
-        return WechatVirtualOrder::query()->where([
+        return MemberOrder::query()->where([
             'app_id' => $appId,
             'user_id' => $userId,
-            'env' => $env,
-            'status' => WechatVirtualOrder::PAID,
-        ])->whereNotNull('entitlement');
+            'wechat_virtual_env' => $env,
+            'pay_source' => MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL,
+        ])->whereNotNull('wechat_virtual_entitlement');
     }
 
-    private function assertPending(WechatVirtualOrder $order): void
+    private function amountInFen(float $amount): int
     {
-        if ($order->status !== WechatVirtualOrder::PENDING) {
+        return (int) round($amount * 100);
+    }
+
+    private function assertPending(MemberOrder $order): void
+    {
+        if ($order->pay_status !== MemberOrder::PAY_STATUS_UNPAID) {
             throw new ApiException('订单已支付或已关闭');
         }
     }
 
-    private function checkRequestProduct(WechatVirtualOrder $order, int $productId): WechatVirtualOrder
+    private function checkRequestProduct(MemberOrder $order, int $productId): MemberOrder
     {
         if ($order->product_id !== $productId) {
             throw new ApiException('同一请求编号不能用于不同商品');

@@ -154,13 +154,22 @@ App 从小程序返回后调用。不需要登录态。
 
 ### 后端部署
 
-在服务端环境变量中设置 `WECHAT_VIRTUAL_PAY_APPS`。外层键（示例 `10001`）是本系统应用 ID，`products` 的键（`101`、`102`）是本系统 `member_products.id`。内层的 `product_id` 填微信发布的道具 ID。每个光色包的 `entitlement` 填客户端用于解锁的稳定标识，如 `warm_lights`。会员商品使用现有的会员时长配置。
+在服务端环境变量里填写下列配置。`VIRTUAL_LOCAL_APP_ID` 是本系统后台的数字应用 ID。小程序身份默认从该应用已启用的微信小程序支付通道读取。需要指定另一小程序时，同时配置 `VIRTUAL_MINI_APP_ID` 和 `VIRTUAL_MINI_APP_SECRET`。
 
 ```dotenv
-WECHAT_VIRTUAL_PAY_APPS='{"10001":{"mini_app_id":"wx填写实际AppID","mini_app_secret":"填写AppSecret","offer_id":"填写OfferID","app_key":"填写现网AppKey","env":0,"push_token":"填写推送Token","push_aes_key":"填写EncodingAESKey","products":{"101":{"kind":"light_pack","product_id":"light_pack_warm","entitlement":"warm_lights"},"102":{"kind":"member","product_id":"vip_month"}}}}'
+VIRTUAL_LOCAL_APP_ID=你的后台应用ID
+VIRTUAL_OFFER_ID=微信后台的OfferID
+VIRTUAL_APP_KEY=现网AppKey
+VIRTUAL_ENV=0
+VIRTUAL_PUSH_TOKEN=推送Token
+VIRTUAL_PUSH_AES_KEY=推送EncodingAESKey
 ```
 
-部署时执行 `php artisan migrate`，按部署流程刷新配置缓存，并保持 Laravel 的每分钟调度运行。沙箱在拥有独立数据库的测试环境设置 `env: 1` 和 `sandbox_app_key`。正式环境使用 `env: 0` 和 `app_key`。
+在应用管理的产品编辑页，为现有商品填写「微信虚拟道具 ID」。会员继续使用原来的商品售价和会员时长，原「产品ID」用于现有客户端。光色包额外填写用于解锁的稳定权益标识。
+
+部署时执行 `php artisan migrate`，按部署流程刷新配置缓存，并保持 Laravel 的每分钟调度运行。已经使用 `WECHAT_VIRTUAL_PAY_APPS` 的部署，应在迁移时保留原配置以导入商品映射。迁移会把原虚拟支付订单归入 `member_orders`，已开通会员的订单会保留同一条会员记录。切换期间先暂停旧版本的虚拟付款入口与查单，避免迁移时旧版本继续往旧表写入。
+
+沙箱使用独立的测试后端和数据库，设置 `VIRTUAL_ENV=1` 和 `VIRTUAL_SANDBOX_APP_KEY`。正式环境使用 `VIRTUAL_ENV=0` 和 `VIRTUAL_APP_KEY`。
 
 ### App 发起购买
 
@@ -168,12 +177,13 @@ WECHAT_VIRTUAL_PAY_APPS='{"10001":{"mini_app_id":"wx填写实际AppID","mini_app
 
 | 操作 | POST 路径 | 请求字段 |
 | --- | --- | --- |
-| 创建虚拟订单 | `/api/payment/mini/virtual/order` | `product_id` 为本系统商品 ID，`request_id` 为客户端生成的 UUID。网络重试复用同一个 UUID。 |
-| 获取小程序链接 | `/api/payment/mini/virtual/url-link` | `order_no`，可选 `env_version`（默认 `release`，也支持 `trial`、`develop`）。 |
-| 查询到账状态 | `/api/payment/mini/virtual/order-status` | `order_no`。 |
+| 获取会员产品 | `/api/member/list` | 按原方式调用。 |
+| 创建会员订单 | `/api/member/order` | `product_id` 用列表返回的本系统商品 ID，`pay_type` 填 `mini_virtual`。建议传 `request_id`，网络重试复用同一个 UUID。 |
+| 获取小程序链接 | `/api/payment/mini/url-link` | `order_no`，可选 `env_version`（默认 `release`，也支持 `trial`、`develop`）。 |
+| 查询到账状态 | `/api/payment/order/status` | `order_no`。返回 `data.pay_status`，到账时为 `paid`。 |
 | 查询已购光色包 | `/api/payment/mini/virtual/entitlements` | 无。读取 `data.light_packs`，按返回的权益标识解锁。 |
 
-创建订单返回 `data.order_no`、金额（分）和有效期一小时的 `data.payment_token`。如果通过 URL Link 打开小程序，直接打开 `data.url_link`，后端会把订单号和支付凭证放进 `pages/pay/index` 的页面参数。凭证过期后，由登录用户为该未支付订单重新获取链接。
+创建订单返回 `data.order_no` 和有效期一小时的 `data.payment_token`。直接打开 `data.url_link`，后端会把订单号和支付凭证放进 `pages/pay/index` 的页面参数。凭证过期后，由登录用户为该未支付订单重新获取链接。
 
 ### 小程序支付页
 

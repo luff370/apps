@@ -2,7 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Models\WechatVirtualOrder;
+use App\Models\MemberOrder;
 use App\Services\Order\WechatVirtualOrderService;
 use App\Support\Services\WechatMessagePush;
 use App\Support\Services\WechatVirtualPay;
@@ -13,7 +13,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 class WechatVirtualPayController extends Controller
 {
-    private const ORDER_NUMBER_RULE = 'required|string|size:' . WechatVirtualOrder::ORDER_NUMBER_LENGTH;
+    private const ORDER_NUMBER_RULE = 'required|string|max:32';
 
     public function __construct(private WechatVirtualOrderService $orders)
     {
@@ -89,14 +89,15 @@ class WechatVirtualPayController extends Controller
         return response('success', 200, ['Content-Type' => 'text/plain']);
     }
 
-    private function orderData(WechatVirtualOrder $order): array
+    private function orderData(MemberOrder $order): array
     {
         return [
             'order_no' => $order->order_no,
-            'status' => $order->status,
+            'status' => $order->pay_status === MemberOrder::PAY_STATUS_UNPAID ? 'pending' : $order->pay_status,
             'product_name' => $order->product_name,
-            'amount' => $order->amount,
-            'entitlement' => $order->status === WechatVirtualOrder::PAID ? $order->entitlement : null,
+            'amount' => (int) round($order->member_price * 100),
+            'entitlement' => $order->pay_status === MemberOrder::PAY_STATUS_PAID
+                && $order->refund_status !== MemberOrder::REFUND_STATUS_REFUNDED ? $order->wechat_virtual_entitlement : null,
         ];
     }
 }

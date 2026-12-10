@@ -5,7 +5,6 @@ namespace Tests\Feature;
 use App\Http\Middleware\DeviceEnvRiskMiddleware;
 use App\Models\MemberOrder;
 use App\Models\User;
-use App\Models\WechatVirtualOrder;
 use App\Support\Utils\Token;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Request;
@@ -49,6 +48,9 @@ class WechatVirtualPayTest extends TestCase
         DB::purge('sqlite');
         (require database_path('migrations/2026_05_05_120000_create_app_api_obfuscation_profiles_table.php'))->up();
         (require database_path('migrations/2024_02_14_133327_create_member_products_table.php'))->up();
+        Schema::table('member_products', function (Blueprint $table) {
+            $table->integer('sort')->default(0);
+        });
         (require database_path('migrations/2026_12_09_000001_create_wechat_virtual_orders_table.php'))->up();
         $this->createMemberTables();
         DB::table('users')->insert([
@@ -60,12 +62,13 @@ class WechatVirtualPayTest extends TestCase
                 'id' => $id, 'app_id' => 501, 'name' => $name, 'price' => 6.00, 'ot_price' => 6.00,
                 'validity_type' => 'month', 'validity' => 1, 'give_type' => '', 'give_validity' => 0,
                 'pay_cycle' => '', 'pay_cycle_val' => 0, 'grace_period_type' => '', 'grace_period' => 0,
-                'platform' => 'all', 'create_time' => time(),
+                'platform' => 'all', 'pay_product_id' => 'client-product-' . $id, 'create_time' => time(),
             ]);
         }
         $this->appHeaders = [
             'App-Id' => '501',
             'Token' => Token::generate(['user_id' => 7]),
+            'Platform' => 'android',
             'Market-Channel' => 'android',
             'App-Version' => '1.0.0',
         ];
@@ -74,6 +77,24 @@ class WechatVirtualPayTest extends TestCase
 
     public function test_light_pack_fulfillment_requires_a_valid_push_for_the_signed_order(): void
     {
+        $this->migrateVirtualPayments();
+        $app = config('wechat_virtual_pay.apps.501');
+        unset($app['mini_app_id'], $app['mini_app_secret']);
+        config(['wechat_virtual_pay.apps.501' => $app]);
+        Schema::create('app_payments', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedInteger('app_id');
+            $table->string('pay_channel');
+            $table->string('pay_type');
+            $table->string('pay_app_id');
+            $table->string('app_secret');
+            $table->boolean('status');
+            $table->integer('sort')->default(0);
+        });
+        DB::table('app_payments')->insert([
+            'app_id' => 501, 'pay_channel' => 'wechat', 'pay_type' => 'mini', 'pay_app_id' => self::APP_ID,
+            'app_secret' => 'test-app-secret', 'status' => true,
+        ]);
         Http::fake([
             'https://api.weixin.qq.com/sns/jscode2session*' => fn (Request $request) => Http::response([
                 'openid' => $request['js_code'] === 'other-code' ? 'other-openid' : 'payer-openid',
@@ -87,7 +108,7 @@ class WechatVirtualPayTest extends TestCase
         $this->assertSame($order['order_no'], $this->order(10, $requestId)['order_no']);
         $this->assertSame($order['order_no'], $this->order(10)['order_no']);
 
-        $this->postJson(self::ROOT . 'url-link', ['order_no' => $order['order_no'], 'env_version' => 'trial'], $this->appHeaders)
+        $this->postJson('/api/payment/mini/url-link', ['order_no' => $order['order_no'], 'env_version' => 'trial'], $this->appHeaders)
             ->assertJsonPath('data.url_link', 'https://wxaurl.cn/test');
         Http::assertSent(function (Request $request) use ($order) {
             if (!str_contains($request->url(), 'generate_urllink')) {
@@ -133,16 +154,27 @@ class WechatVirtualPayTest extends TestCase
         $other = ['Token' => Token::generate(['user_id' => 8])] + $this->appHeaders;
         $this->postJson(self::ROOT . 'entitlements', [], $other)->assertJsonPath('data.light_packs', []);
         $this->postJson(self::ROOT . 'order-status', ['order_no' => $order['order_no']], $other)->assertJsonPath('status', 400);
-        $this->assertDatabaseCount('wechat_virtual_orders', 1);
-        $this->assertDatabaseCount('member_orders', 0);
+        $this->assertDatabaseCount('wechat_virtual_orders', 0);
+        $this->assertDatabaseCount('member_orders', 1);
+        $this->assertFalse(User::query()->findOrFail(7)->is_vip);
     }
 
     public function test_reconciliation_retries_wechat_acknowledgment_without_granting_membership_twice(): void
     {
+        $this->migrateVirtualPayments();
+        $this->postJson('/api/member/list', [], $this->appHeaders)->assertJsonFragment([
+            'id' => 11, 'pay_product_id' => 'client-product-11', 'price' => 6,
+        ]);
         $this->freezeTime();
         $confirmPath = 'https://api.weixin.qq.com/xpay/notify_provide_goods*';
         $queryPath = 'https://api.weixin.qq.com/xpay/query_order*';
         $order = $this->order(11);
+        $this->assertDatabaseHas('member_orders', [
+            'order_no' => $order['order_no'], 'product_id' => 11, 'pay_status' => 'unpaid', 'member_price' => 6,
+        ]);
+        $this->postJson('/api/payment/order', [
+            'order_no' => $order['order_no'], 'order_type' => 'member', 'pay_channel' => 'wechat', 'pay_type' => 'mini',
+        ], $this->appHeaders)->assertJsonPath('status', 400);
         Http::fake([
             'https://api.weixin.qq.com/sns/jscode2session*' => Http::response([
                 'openid' => 'payer-openid', 'session_key' => 'test-session-key',
@@ -162,16 +194,16 @@ class WechatVirtualPayTest extends TestCase
         $this->assertTrue($member->is_vip);
         $this->assertSame(today()->endOfDay()->addMonth()->timestamp, $member->overdue_time);
         $this->assertSame('mini_virtual', MemberOrder::query()->firstOrFail()->pay_source);
-        $this->assertNotNull(WechatVirtualOrder::query()->firstOrFail()->next_check_at);
+        $this->assertNotNull(MemberOrder::query()->firstOrFail()->wechat_virtual_next_check_at);
 
         $this->travel(5)->minutes();
         $this->artisan('wechat-virtual-pay:reconcile')->assertSuccessful();
         $this->push($this->delivery($order, 'member_month'))->assertContent('success');
         $this->assertSame($member->overdue_time, $member->refresh()->overdue_time);
-        $this->assertNull(WechatVirtualOrder::query()->firstOrFail()->next_check_at);
+        $this->assertNull(MemberOrder::query()->firstOrFail()->wechat_virtual_next_check_at);
         $this->assertDatabaseCount('member_orders', 1);
-        $this->postJson(self::ROOT . 'order-status', ['order_no' => $order['order_no']], $this->appHeaders)
-            ->assertJsonPath('data.status', 'paid');
+        $this->postJson('/api/payment/order/status', ['order_no' => $order['order_no']], $this->appHeaders)
+            ->assertJsonPath('data.pay_status', 'paid');
         Http::assertSent(function (Request $request) use ($order) {
             if (parse_url($request->url(), PHP_URL_PATH) !== '/xpay/query_order') {
                 return false;
@@ -183,10 +215,54 @@ class WechatVirtualPayTest extends TestCase
         });
     }
 
+    public function test_migration_keeps_existing_paid_member_order_and_restores_pending_virtual_order(): void
+    {
+        $paidOrderNo = 'V1234567890123456789';
+        $pendingOrderNo = 'V2234567890123456789';
+        $existingOrder = DB::table('member_orders')->insertGetId([
+            'order_no' => $paidOrderNo, 'app_id' => 501, 'user_id' => 7, 'product_id' => 11,
+            'pay_source' => 'mini_virtual', 'pay_status' => 'paid', 'trade_no' => 'existing-trade',
+            'paid' => true, 'member_price' => 6, 'pay_price' => 6,
+        ]);
+        $snapshot = ['type' => 1, 'member_type' => 'month', 'quantity' => 1, 'version' => '1.0.0'];
+        $current = [
+            'app_id' => 501, 'user_id' => 7, 'product_id' => 11, 'mini_app_id' => self::APP_ID,
+            'offer_id' => '12345678', 'env' => 0, 'openid' => 'payer-openid', 'wechat_product_id' => 'member_month',
+            'product_name' => '月度会员', 'amount' => 600, 'member_order' => json_encode($snapshot),
+        ];
+        DB::table('wechat_virtual_orders')->insert($current + [
+            'order_no' => $paidOrderNo, 'request_id' => (string) Str::uuid(), 'status' => 'paid', 'paid_amount' => 600,
+        ]);
+        $requestId = (string) Str::uuid();
+        DB::table('wechat_virtual_orders')->insert($current + [
+            'order_no' => $pendingOrderNo, 'request_id' => $requestId, 'status' => 'pending',
+            'signed_at' => now(), 'next_check_at' => now()->addMinutes(5),
+        ]);
+
+        $this->migrateVirtualPayments();
+
+        $this->assertDatabaseCount('member_orders', 2);
+        $this->assertDatabaseHas('member_orders', [
+            'id' => $existingOrder, 'trade_no' => 'existing-trade', 'pay_status' => 'paid',
+            'wechat_virtual_product_id' => 'member_month',
+        ]);
+        $this->assertDatabaseHas('member_orders', [
+            'order_no' => $pendingOrderNo, 'member_type' => 'month', 'quantity' => 1,
+            'pay_status' => 'unpaid', 'wechat_virtual_openid' => 'payer-openid',
+        ]);
+        $this->assertSame($pendingOrderNo, $this->order(11, $requestId)['order_no']);
+        $this->assertFalse(User::query()->findOrFail(7)->is_vip);
+    }
+
+    private function migrateVirtualPayments(): void
+    {
+        (require database_path('migrations/2026_12_10_000001_move_wechat_virtual_payments_to_member_orders.php'))->up();
+    }
+
     private function order(int $product, ?string $requestId = null): array
     {
-        return $this->postJson(self::ROOT . 'order', [
-            'product_id' => $product, 'request_id' => $requestId ?? (string) Str::uuid(),
+        return $this->postJson('/api/member/order', [
+            'product_id' => $product, 'pay_type' => 'mini_virtual', 'request_id' => $requestId ?? (string) Str::uuid(),
         ], $this->appHeaders)->assertJsonPath('status', 200)->json('data');
     }
 
@@ -261,6 +337,8 @@ class WechatVirtualPayTest extends TestCase
                 $table->decimal($name)->nullable();
             }
             $table->boolean('paid')->default(false);
+            $table->boolean('is_permanent')->default(false);
+            $table->unsignedTinyInteger('refund_status')->default(0);
             $table->string('pay_status')->default('unpaid');
             $table->timestamps();
         });

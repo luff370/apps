@@ -39,6 +39,9 @@ class PayCallbackController extends Controller
         $purchase_token = $req['purchaseToken'];
         // 订单号
         $order_no = $req['orderNo'];
+        if (MemberOrder::query()->where('order_no', $order_no)->where('pay_source', MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL)->exists()) {
+            return $this->fail('请使用小程序虚拟支付');
+        }
 
         try {
             $google_client = new \Google_Client;
@@ -130,6 +133,9 @@ class PayCallbackController extends Controller
             $memberOrder = MemberOrder::query()->where('order_no', $orderNo)->first();
             if (!$memberOrder) {
                 return $this->fail("订单号不存在");
+            }
+            if ($memberOrder->pay_source === MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL) {
+                return $this->fail('请使用小程序虚拟支付');
             }
 
             // 是否沙箱环境
