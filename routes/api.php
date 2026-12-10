@@ -69,7 +69,6 @@ Route::middleware($deviceEnv)->group(function () {
             $route->post('mini/virtual/order', 'WechatVirtualPayController@order');
             $route->post('mini/virtual/url-link', 'WechatVirtualPayController@urlLink');
             $route->post('mini/virtual/order-status', 'WechatVirtualPayController@orderStatus');
-            $route->post('mini/virtual/entitlements', 'WechatVirtualPayController@entitlements');
             $route->post('order', 'PaymentController@orderPay');
             $route->post('/apple/verify', 'PayCallbackController@applePayVerify');
             $route->post('/google/verify', 'PayCallbackController@googlePayVerify');

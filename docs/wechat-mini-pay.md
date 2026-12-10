@@ -1,8 +1,8 @@
 # App 拉起微信小程序支付
 
-光色包和单次购买会员使用本页的[微信虚拟支付流程](#光色包和单次会员的微信虚拟支付)。
+单次购买会员使用本页的[微信虚拟支付流程](#单次会员的微信虚拟支付)。
 
-原生 App 不直接调微信支付。App 创建订单后向后端获取 URL Link，打开该订单对应的小程序页面。微信支付将外部 App 跳转小程序付款列为不支持的场景，成功打开页面后仍可能无法调起收银台。见[微信支付商户常见问题](https://pay.wechatpay.cn/doc/v3/merchant/4012791910)。会员是否到账以微信服务器回调为准，`wx.requestPayment` 的成功回调只表示收银台完成。
+下面的旧流程使用普通微信支付。App 创建订单后向后端获取 URL Link，打开该订单对应的小程序页面。普通微信支付将外部 App 跳转小程序付款列为不支持的场景，成功打开页面后仍可能无法调起收银台。会员是否到账以微信服务器回调为准，`wx.requestPayment` 的成功回调表示收银台操作完成。 [微信支付商户常见问题](https://pay.wechatpay.cn/doc/v3/merchant/4012791910)
 
 接口统一返回：
 
@@ -73,7 +73,7 @@ App 使用系统打开 HTTPS 链接的能力打开 `data.url_link`。后端已�
 
 ## 4. 小程序预下单
 
-支付页的页面注册、点击支付和错误处理见 [小程序支付页操作说明](wechat-mini-program-pay.md)。
+支付页的页面注册、点击支付和错误处理见[普通小程序支付页操作说明](wechat-mini-program-pay.md#普通小程序支付)。
 
 支付页从启动参数取出 `order_no`，先调用 `wx.login()` 得到 `code`，再请求：
 
@@ -141,53 +141,63 @@ App 从小程序返回后调用。不需要登录态。
 
 `pay_status` 为 `paid` 表示支付完成，`unpaid` 表示未支付。建议间隔约 1 秒轮询，拿到 `paid` 或用户离开支付页后停止。
 
-## 光色包和单次会员的微信虚拟支付
+## 单次会员的微信虚拟支付
+
+### 部署
+
+1. 部署本版后端和管理后台，执行 `php artisan migrate --force`。虚拟支付迁移为支付配置和会员商品增加所需字段，并创建 `wechat_virtual_orders` 保存签名和查单所需的信息。会员订单、实付金额和到账状态都在原 `member_orders`。
+2. 确认 Laravel 的 `schedule:run` 每分钟运行。用 `php artisan schedule:list` 确认已注册 `wechat-virtual-pay:reconcile`，该任务用来补查未收到通知的订单。
+3. 在微信公众平台的「开发管理 → 开发设置 → 服务器域名」把实际后端 HTTPS 域名加入小程序的 request 合法域名。上传含 `pages/pay/index` 的小程序构建，将该构建设为体验版，并给真机测试账号添加体验权限。
+
+### 应用支付配置
+
+1. 在「应用管理 → 支付配置」为目标应用新增一条记录，「支付渠道」选「微信支付」，「支付类型」选「小程序虚拟支付」。「支付通道」下拉选该应用已有的已开通微信通道，可以沿用同应用普通小程序支付所选的通道。
+2. 填目标小程序的「小程序 AppID」和「小程序密钥」（AppSecret）。两项可在微信公众平台的「开发管理 → 开发设置」查看。OfferID 和「现网 AppKey」从同一小程序的「虚拟支付 → 基本配置」获取，后端用这两项签名。用「支持版本」填写首个能识别 `mini_virtual` 的 App 版本，留空时向所有版本显示。
+3. 填「通知 Token」和「EncodingAESKey」，两项分别用于校验微信通知和解密通知内容。保存并启用记录，再打开编辑页复制「支付成功通知」地址。部署时可直接在后台完成这些设置。
+4. 在产品编辑页为原有的单次会员商品填写「微信虚拟道具 ID」。例如，现有月会员填 `month_member`。订单继续沿用原商品的价格和会员时长。
+
+后台记录优先于已有的 `VIRTUAL_*` 环境变量。停用后台记录后，隐藏付款入口并停止新下单，已发起支付的订单继续接收通知和查单。更换小程序或 OfferID 前，先处理完原配置下已发起支付的订单。
 
 ### 微信公众平台
 
-1. 在目标小程序开通「虚拟支付」，从基本配置取得 OfferID 和现网 AppKey。AppID 和 AppSecret 在小程序的开发设置里。
-2. 在「道具管理」为每个光色包和单次会员档位创建并发布道具。记录微信道具 ID，发布价格要和后端商品的售价一致。
-3. 在虚拟支付的发货推送配置中启用「道具发货通知」，填写 `https://你的域名/api/payment/mini/virtual/notify/<小程序AppID>`。消息格式选 JSON，加密方式选安全模式，填写 Token 和 EncodingAESKey。这里填小程序的 `wx…` AppID。
-4. 在小程序的服务器域名设置中，将后端 HTTPS 域名加入 request 合法域名。如需支持 iOS，在微信公众平台完成该小程序的 iOS 虚拟支付配置，并分别用 iOS 和安卓真机验证实际购买入口。
+在同一 AppID 的微信公众平台打开「虚拟支付 → 基本配置 → 发货推送配置」，启用「道具发货通知」。使用以下配置，保存时等待微信的 URL 校验通过。
 
-参见[腾讯云小程序虚拟支付接入指南](https://docs.cloudbase.net/integration/wechat-virtual-pay#前置条件)。
+| 微信配置项 | 填写内容 |
+| --- | --- |
+| URL | 粘贴应用后台编辑页的「支付成功通知」。地址形如 `https://你的后端域名/api/payment/mini/virtual/notify/<小程序AppID>`。 |
+| Token | 与应用后台的「通知 Token」完全一致。 |
+| EncodingAESKey | 与应用后台的「EncodingAESKey」完全一致，长度为 43 个字符。 |
+| 消息格式 | JSON |
+| 消息加密方式 | 安全模式 |
 
-### 后端部署
+在「道具管理」将测试道具发布到现网，确认现网道具 ID 和会员售价与应用后台一致。体验版联调也使用现网道具。需要验证 iOS 时，先为该小程序开通 iOS 虚拟支付能力，再用 iOS 真机购买。参见[腾讯云小程序虚拟支付接入指南](https://docs.cloudbase.net/integration/wechat-virtual-pay)。
 
-在服务端环境变量里填写下列配置。`VIRTUAL_LOCAL_APP_ID` 是本系统后台的数字应用 ID。小程序身份默认从该应用已启用的微信小程序支付通道读取。需要指定另一小程序时，同时配置 `VIRTUAL_MINI_APP_ID` 和 `VIRTUAL_MINI_APP_SECRET`。
+### App 调用顺序
 
-```dotenv
-VIRTUAL_LOCAL_APP_ID=你的后台应用ID
-VIRTUAL_OFFER_ID=微信后台的OfferID
-VIRTUAL_APP_KEY=现网AppKey
-VIRTUAL_ENV=0
-VIRTUAL_PUSH_TOKEN=推送Token
-VIRTUAL_PUSH_AES_KEY=推送EncodingAESKey
-```
+复用 App 现有的请求封装。列表、下单和生成链接需要登录态。App 查单接口沿用同一套设备和应用信息。应用 ID 从 `App-Id` 请求头或 `Package-Name` 的映射取得，应用版本、市场渠道、平台和登录 Token 按原来的请求头或 Device-Env 传递。列表沿用现有语言和平台筛选。业务成功时响应为 `{"status":200,"msg":"success","data":...}`，业务失败时展示 `msg`。
 
-在应用管理的产品编辑页，为现有商品填写「微信虚拟道具 ID」。会员继续使用原来的商品售价和会员时长，原「产品ID」用于现有客户端。光色包额外填写用于解锁的稳定权益标识。
+| 操作 | POST 路径 | 请求体示例 | 使用返回值 |
+| --- | --- | --- | --- |
+| 获取可用支付通道 | `/api/payment/channels` | `{}` | 在 `data[]` 查找 `pay_channel: "wechat"`、`pay_type: "mini_virtual"`。该项在虚拟支付配置齐备且符合可选的最低版本时返回。 |
+| 获取会员产品 | `/api/member/list` | `{}` | 从 `data[]` 取 `id`、`name`、`price`（元）、`validity` 和 `validity_type`。虚拟支付入口使用已配置 `wechat_virtual_product_id` 的单次购买档位。 |
+| 创建会员订单 | `/api/member/order` | `{"product_id":101,"pay_type":"mini_virtual","request_id":"550e8400-e29b-41d4-a716-446655440000"}` | 保存 `data.order_no`。响应也有一小时有效的 `data.payment_token`。 |
+| 获取小程序链接 | `/api/payment/mini/url-link` | `{"order_no":"V0123456789abcdef012","env_version":"trial"}` | 直接打开 `data.url_link`。后端把订单号和支付凭证放进目标页面参数。 |
+| App 查询到账 | `/api/payment/order/status` | `{"order_no":"V0123456789abcdef012"}` | `data.pay_status` 为 `paid` 后刷新会员信息。未支付为 `unpaid`，关闭为 `closed`。 |
 
-部署时执行 `php artisan migrate`，按部署流程刷新配置缓存，并保持 Laravel 的每分钟调度运行。已经使用 `WECHAT_VIRTUAL_PAY_APPS` 的部署，应在迁移时保留原配置以导入商品映射。迁移会把原虚拟支付订单归入 `member_orders`，已开通会员的订单会保留同一条会员记录。切换期间先暂停旧版本的虚拟付款入口与查单，避免迁移时旧版本继续往旧表写入。
+`product_id` 取当前列表选中项的 `id`。后端从该商品读取微信道具 ID、价格和会员时长。`request_id` 可选，建议每次用户发起购买时生成一个 UUID，同一笔请求超时重试时复用它。
 
-沙箱使用独立的测试后端和数据库，设置 `VIRTUAL_ENV=1` 和 `VIRTUAL_SANDBOX_APP_KEY`。正式环境使用 `VIRTUAL_ENV=0` 和 `VIRTUAL_APP_KEY`。
+客户端按 `pay_channel` 和 `pay_type` 一起识别支付方式。`wechat + mini_virtual` 在 `/api/member/order` 下单后走虚拟支付流程，`wechat + mini` 对应普通小程序支付。虚拟支付通道返回小程序 AppID（`pay_app_id`）和支付页路径（`mini_path`）。打开小程序时用 `/api/payment/mini/url-link` 返回的完整链接。
 
-### App 发起购买
-
-以下接口都使用 App 已有的登录态和 Device-Env。请求和响应沿用现有的 `status`、`msg`、`data` 格式。
-
-| 操作 | POST 路径 | 请求字段 |
-| --- | --- | --- |
-| 获取会员产品 | `/api/member/list` | 按原方式调用。 |
-| 创建会员订单 | `/api/member/order` | `product_id` 用列表返回的本系统商品 ID，`pay_type` 填 `mini_virtual`。建议传 `request_id`，网络重试复用同一个 UUID。 |
-| 获取小程序链接 | `/api/payment/mini/url-link` | `order_no`，可选 `env_version`（默认 `release`，也支持 `trial`、`develop`）。 |
-| 查询到账状态 | `/api/payment/order/status` | `order_no`。返回 `data.pay_status`，到账时为 `paid`。 |
-| 查询已购光色包 | `/api/payment/mini/virtual/entitlements` | 无。读取 `data.light_packs`，按返回的权益标识解锁。 |
-
-创建订单返回 `data.order_no` 和有效期一小时的 `data.payment_token`。直接打开 `data.url_link`，后端会把订单号和支付凭证放进 `pages/pay/index` 的页面参数。凭证过期后，由登录用户为该未支付订单重新获取链接。
+`env_version` 在生成链接时传，省略时为 `release`，联调用 `trial`（体验版），也可传 `develop`（开发版）。版本选择在微信外打开链接时生效。后台新增的虚拟支付通道使用现网签名（`env=0`）。用体验版付款会真实扣款。支付凭证过期后，由登录用户为原未支付订单重新获取链接。
 
 ### 小程序支付页
 
-在 `pages/pay/index` 的 `onLoad(options)` 保存 `options.order_no` 和 `options.payment_token`。用户点击付款按钮后调用下方函数。小程序接口通过支付凭证识别订单，使用普通 JSON 请求。
+在小程序的 `app.json` 注册 `pages/pay/index`，发布或上传到要打开的小程序版本。页面的 `onLoad(options)` 保存 `options.order_no` 和 `options.payment_token`。用户点击付款按钮后调用下方函数。两个小程序接口使用普通 JSON 请求，以支付凭证识别订单。
+
+| 操作 | POST 路径 | 请求字段 | 使用返回值 |
+| --- | --- | --- | --- |
+| 获取拉起支付的参数 | `/api/payment/mini/virtual/prepay` | `order_no`、`payment_token`、本次 `wx.login()` 返回的 `code` | 从 `data` 取 `mode`、`signData`、`paySig`、`signature`，原样传给 `wx.requestVirtualPayment`。 |
+| 小程序查询到账 | `/api/payment/mini/virtual/status` | `order_no`、`payment_token` | `data.status` 为 `pending`、`paid` 或 `closed`。 |
 
 ```javascript
 const apiHost = 'https://你的域名'
@@ -197,6 +207,7 @@ function postVirtualPayment(endpoint, payload) {
     wx.request({
       url: `${apiHost}/api/payment/mini/virtual/${endpoint}`,
       method: 'POST',
+      header: { 'content-type': 'application/json' },
       data: payload,
       success({ data }) {
         if (data?.status === 200) {
@@ -226,6 +237,11 @@ async function payVirtualOrder(orderNo, paymentToken) {
 }
 ```
 
-`signData` 是签名时使用的原样字符串。每次申请支付签名都重新调用 `wx.login()`。同一订单首次申请签名时绑定付款微信账号。界面以服务端的 `data.status` 为准，`paid` 表示权益已发放，`pending` 时显示「正在确认支付」并稍后再查，`closed` 时可重新下单。
+`signData` 是签名时使用的原样字符串。每次申请支付签名都重新调用 `wx.login()`。同一订单首次申请签名时绑定付款微信账号。收银台返回后查订单状态，`paid` 时显示会员已开通，`pending` 时显示「正在确认支付」并每隔几秒查一次，`closed` 时允许重新下单。App 回到前台时按同一个 `order_no` 查询。前端每次只发起一笔支付请求。
 
-定时任务会查漏掉通知的订单。客服可使用 `php artisan wechat-virtual-pay:reconcile --order=订单号` 手动补查。此流程覆盖一次性购买和到账，自动续订与退款后的权益回收需要另行接入。
+### 真机验收
+
+1. 用支持 `mini_virtual` 的 App 和测试账号下一个新订单，记下 `order_no` 及测试账号原来的会员到期时间。用 `env_version: "trial"` 生成链接，从 App 在真机打开体验版，完成一笔已发布的会员商品支付。
+2. 收银台返回后，小程序每隔几秒用原订单的 `order_no` 和 `payment_token` 查到账。看到 `data.status = "paid"` 后回到 App，用同一个订单号查到 `data.pay_status = "paid"`。在应用后台核对原会员订单的支付状态和金额，并刷新测试账号会员信息，确认有效期只延长一次。
+3. 验证微信主动通知时，全程保留同一个订单号，先观察支付签名生成后的前五分钟。这段时间自动查单尚未开始。核对服务端收到微信对通知地址的 `POST`，同一笔会员订单随即变为已支付。微信发送 `xpay_goods_deliver_notify`，后端验签并核对订单后更新状态、开通会员。同一订单收到重复通知时只开通一次。
+4. 已扣款仍显示待确认时，先查是哪一步出错。微信保存配置时校验不过，就核对公网 HTTPS 地址、AppID 和 Token。已收到通知却未到账，就核对 Token、AESKey、JSON、安全模式，以及道具 ID、售价，并按订单号查看服务端日志。自动兜底从生成支付签名五分钟后开始检查。需立即补查时，可用 `php artisan wechat-virtual-pay:reconcile --order=实际订单号`，并复查原订单和会员权益。

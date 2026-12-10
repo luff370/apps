@@ -40,21 +40,17 @@ class PaymentService extends Service
 
                 $order->trade_no = $tradeNo;
                 $order->pay_status = MemberOrder::PAY_STATUS_PAID;
-                $isLightPack = $virtual && $order->wechat_virtual_entitlement !== null;
-                $order->member_status = $isLightPack ? 'not_ordered' : MemberOrder::MEMBER_STATUS_ACTIVE;
+                $order->member_status = MemberOrder::MEMBER_STATUS_ACTIVE;
                 if ($virtual) {
                     $order->paid = true;
+                } else {
+                    $order->mch_id = $payment['mch_id'];
                 }
                 $order->pay_price = $amount;
-                $order->mch_id = $payment['mch_id'];
                 $order->pay_type = $payment['pay_channel'];
                 $order->pay_source = $payment['pay_type'];
                 $order->pay_time = time();
                 $order->save();
-
-                if ($isLightPack) {
-                    return;
-                }
 
                 $overdueTime = today()->endOfDay();
                 if ($member['is_vip'] == 1) {

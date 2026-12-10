@@ -12,6 +12,7 @@ if ($appId) {
         'sandbox_app_key' => env('VIRTUAL_SANDBOX_APP_KEY'),
         'push_token' => env('VIRTUAL_PUSH_TOKEN'),
         'push_aes_key' => env('VIRTUAL_PUSH_AES_KEY'),
+        'support_version' => env('VIRTUAL_SUPPORT_VERSION'),
         'env' => env('VIRTUAL_ENV'),
     ];
     $apps[$appId] = array_filter($credentials, fn ($value) => $value !== null && $value !== '') + ($apps[$appId] ?? []);

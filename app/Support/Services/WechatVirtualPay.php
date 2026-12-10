@@ -5,39 +5,66 @@ namespace App\Support\Services;
 use App\Exceptions\ApiException;
 use App\Models\AppPayment;
 use App\Models\MemberOrder;
+use App\Models\WechatVirtualOrder;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 
 class WechatVirtualPay
 {
-    public function app(int $appId): array
+    public function app(int $appId, bool $includeDisabled = false): array
     {
-        $app = config("wechat_virtual_pay.apps.{$appId}", []);
-        if (!empty($app['offer_id'])) {
-            $app = $this->withMiniCredentials($appId, $app);
+        $payment = AppPayment::query()->wechatVirtual()->where('app_id', $appId)->first();
+        if ($payment) {
+            if (!$includeDisabled && (!$payment->status || !$payment->mch_id)) {
+                throw new ApiException('当前应用未启用微信虚拟支付通道');
+            }
+            $app = $this->settings($payment);
+        } else {
+            $app = config("wechat_virtual_pay.apps.{$appId}", []);
+            if (!empty($app['offer_id'])) {
+                $app = $this->withMiniCredentials($appId, $app);
+            }
         }
         if (empty($app['mini_app_id']) || empty($app['mini_app_secret']) || empty($app['offer_id'])) {
             throw new ApiException('当前应用未配置微信虚拟支付');
         }
-
-        return $app;
-    }
-
-    public function appForOrder(MemberOrder $order): array
-    {
-        $app = $this->app($order->app_id);
-        if ($app['mini_app_id'] !== $order->wechat_virtual_mini_app_id || (string) $app['offer_id'] !== $order->wechat_virtual_offer_id) {
-            throw new ApiException('微信虚拟支付订单所属配置已变更');
+        if (!$includeDisabled && !self::hasPush($app)) {
+            throw new ApiException('当前应用未配置微信虚拟支付成功通知');
         }
 
         return $app;
     }
 
+    public function visibleMiniAppId(int $appId, ?string $clientVersion): ?string
+    {
+        try {
+            $app = $this->app($appId);
+            $env = filter_var($app['env'] ?? 0, FILTER_VALIDATE_INT);
+            if ($env === false || !AppPayment::visibleForVersion($app['support_version'] ?? null, $clientVersion)) {
+                return null;
+            }
+
+            $this->appKey($app, $env);
+
+            return $app['mini_app_id'];
+        } catch (ApiException) {
+            return null;
+        }
+    }
+
     public function appForPush(string $miniAppId): ?array
     {
+        $payments = AppPayment::query()->wechatVirtual()->where('pay_app_id', $miniAppId)->get();
+        foreach ($payments as $payment) {
+            $app = $this->settings($payment);
+            if (self::hasPush($app)) {
+                return $app;
+            }
+        }
+
         foreach (config('wechat_virtual_pay.apps', []) as $appId => $app) {
-            if (empty($app['push_token']) || empty($app['push_aes_key'])) {
+            if (!self::hasPush($app) || AppPayment::query()->wechatVirtual()->where('app_id', $appId)->exists()) {
                 continue;
             }
             $app = $this->withMiniCredentials((int) $appId, $app);
@@ -47,6 +74,23 @@ class WechatVirtualPay
         }
 
         return null;
+    }
+
+    private static function hasPush(array $app): bool
+    {
+        return !empty($app['push_token']) && !empty($app['push_aes_key']);
+    }
+
+    private function settings(AppPayment $payment): array
+    {
+        $settings = $payment->virtual_config ?? [];
+
+        return [
+            'mini_app_id' => $payment->pay_app_id,
+            'mini_app_secret' => $settings['app_secret'] ?? null,
+            'support_version' => $payment->support_version,
+            'env' => 0,
+        ] + $settings;
     }
 
     private function withMiniCredentials(int $appId, array $app): array
@@ -72,23 +116,23 @@ class WechatVirtualPay
         return $app;
     }
 
-    public function paymentData(MemberOrder $order, string $sessionKey): array
+    public function paymentData(MemberOrder $order, WechatVirtualOrder $virtualOrder, array $app, string $sessionKey): array
     {
         $signData = json_encode([
             'attach' => $order->order_no,
             'buyQuantity' => 1,
             'currencyType' => 'CNY',
-            'env' => $order->wechat_virtual_env,
+            'env' => $virtualOrder->env,
             'goodsPrice' => (int) round($order->member_price * 100),
-            'offerId' => $order->wechat_virtual_offer_id,
+            'offerId' => (string) $app['offer_id'],
             'outTradeNo' => $order->order_no,
-            'productId' => $order->wechat_virtual_product_id,
+            'productId' => $virtualOrder->wechat_product_id,
         ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 
         return [
             'mode' => 'short_series_goods',
             'signData' => $signData,
-            'paySig' => $this->sign('requestVirtualPayment', $signData, $this->appKey($this->appForOrder($order), $order->wechat_virtual_env)),
+            'paySig' => $this->sign('requestVirtualPayment', $signData, $this->appKey($app, $virtualOrder->env)),
             'signature' => hash_hmac('sha256', $signData, $sessionKey),
         ];
     }
@@ -107,27 +151,27 @@ class WechatVirtualPay
         return $key;
     }
 
-    public function queryOrder(MemberOrder $order): array
+    public function queryOrder(MemberOrder $order, WechatVirtualOrder $virtualOrder): array
     {
-        return $this->request($order, '/xpay/query_order', [
-            'openid' => $order->wechat_virtual_openid,
-            'env' => $order->wechat_virtual_env,
+        return $this->request($order->app_id, $virtualOrder->env, '/xpay/query_order', [
+            'openid' => $virtualOrder->openid,
+            'env' => $virtualOrder->env,
             'order_id' => $order->order_no,
         ])['order'] ?? [];
     }
 
-    public function confirmDelivery(MemberOrder $order): void
+    public function confirmDelivery(MemberOrder $order, WechatVirtualOrder $virtualOrder): void
     {
-        $this->request($order, '/xpay/notify_provide_goods', [
-            'env' => $order->wechat_virtual_env,
+        $this->request($order->app_id, $virtualOrder->env, '/xpay/notify_provide_goods', [
+            'env' => $virtualOrder->env,
             'order_id' => $order->order_no,
         ]);
     }
 
-    private function request(MemberOrder $order, string $path, array $data): array
+    private function request(int $appId, int $env, string $path, array $data): array
     {
-        $app = $this->appForOrder($order);
-        $key = $this->appKey($app, $order->wechat_virtual_env);
+        $app = $this->app($appId, includeDisabled: true);
+        $key = $this->appKey($app, $env);
         $cacheKey = 'wechat_virtual_pay:access_token:' . $app['mini_app_id'];
         $token = Cache::remember($cacheKey, now()->addMinutes(5), function () use ($app) {
             return WechatMiniSession::accessToken($app['mini_app_id'], $app['mini_app_secret']);

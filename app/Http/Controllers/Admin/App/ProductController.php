@@ -73,7 +73,6 @@ class ProductController extends Controller
 
         $virtual = $request->validate([
             'wechat_virtual_product_id' => 'nullable|string|max:128',
-            'wechat_virtual_entitlement' => 'nullable|string|max:128',
         ]);
         $this->service->save($data + $virtual);
 

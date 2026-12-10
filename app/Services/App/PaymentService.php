@@ -4,8 +4,10 @@ namespace App\Services\App;
 
 use App\Services\Service;
 use App\Models\AppPayment;
+use App\Models\SystemApp;
 use App\Dao\App\PaymentDao;
 use App\Exceptions\AdminException;
+use Illuminate\Support\Facades\DB;
 
 class PaymentService extends Service
 {
@@ -24,6 +26,50 @@ class PaymentService extends Service
         }
 
         return $this->dao->newQuery()->create($data);
+    }
+
+    public function saveVirtual(array $data, array $input): void
+    {
+        DB::transaction(function () use ($data, $input) {
+            $app = SystemApp::query()->lockForUpdate()->find($data['app_id']);
+            if (!$app) {
+                throw new AdminException('请选择有效的所属应用');
+            }
+
+            $payment = AppPayment::query()->wechatVirtual()->where('app_id', $app->id)->lockForUpdate()->first();
+            if ($payment && $payment->id !== (int) $data['id']) {
+                throw new AdminException('该应用已配置小程序虚拟支付，请编辑现有配置');
+            }
+            if (!$payment && !empty($data['id'])) {
+                throw new AdminException('小程序虚拟支付配置已变更，请刷新后重试');
+            }
+
+            $payment ??= new AppPayment();
+            $settings = $payment->virtual_config ?? [];
+            $settings['offer_id'] = $input['virtual_offer_id'];
+            unset($settings['env']);
+            foreach (['app_secret', 'app_key', 'push_token', 'push_aes_key'] as $field) {
+                $value = $input['virtual_' . $field] ?? null;
+                if ($value !== null && $value !== '') {
+                    $settings[$field] = $value;
+                }
+            }
+
+            if (empty($settings['app_secret']) || empty($settings['app_key'])) {
+                throw new AdminException('请填写小程序密钥和现网 AppKey');
+            }
+            $decoded = base64_decode(($settings['push_aes_key'] ?? '') . '=', true);
+            if (empty($settings['push_token']) || $decoded === false || strlen($decoded) !== 32) {
+                throw new AdminException('请填写支付成功通知的 Token 和有效的 EncodingAESKey');
+            }
+
+            $payment->fill(array_intersect_key($data, array_flip([
+                'app_id', 'pay_app_id', 'pay_type', 'pay_channel', 'mch_id', 'support_version', 'status', 'sort', 'remark',
+            ])));
+            $payment->return_url = '';
+            $payment->virtual_config = $settings;
+            $payment->save();
+        }, 3);
     }
 
     public function tidyListData($list)

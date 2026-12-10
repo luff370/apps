@@ -75,7 +75,6 @@ class MemberProduct extends Model
         'give_validity',
         'pay_product_id',
         'wechat_virtual_product_id',
-        'wechat_virtual_entitlement',
         'filter_code',
         'platform',
         'serial_number',

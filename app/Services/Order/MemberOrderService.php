@@ -35,9 +35,6 @@ class MemberOrderService extends Service
         if (empty($productInfo)) {
             throw new RequestException('产品不存在或已下架');
         }
-        if ($productInfo->wechat_virtual_entitlement !== null) {
-            throw new RequestException('该光色包请使用微信小程序虚拟支付');
-        }
 
         $orderNo = generateOrderNo($userId);
         if (MemberOrder::query()->where('order_no', $orderNo)->exists()) {

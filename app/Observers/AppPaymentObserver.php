@@ -11,8 +11,7 @@ class AppPaymentObserver
      */
     public function created(AppPayment $appPayment): void
     {
-        $appPayment->notify_url = url("/api/payment/{$appPayment->pay_channel}/{$appPayment->id}/notify");
-        $appPayment->saveQuietly();
+        $this->setNotifyUrl($appPayment);
     }
 
     /**
@@ -20,7 +19,14 @@ class AppPaymentObserver
      */
     public function updated(AppPayment $appPayment): void
     {
-        $appPayment->notify_url = url("/api/payment/{$appPayment->pay_channel}/{$appPayment->id}/notify");
+        $this->setNotifyUrl($appPayment);
+    }
+
+    private function setNotifyUrl(AppPayment $appPayment): void
+    {
+        $appPayment->notify_url = $appPayment->pay_type === AppPayment::PayTypeMiniVirtual
+            ? url('/api/payment/mini/virtual/notify/' . $appPayment->pay_app_id)
+            : url("/api/payment/{$appPayment->pay_channel}/{$appPayment->id}/notify");
         $appPayment->saveQuietly();
     }
 

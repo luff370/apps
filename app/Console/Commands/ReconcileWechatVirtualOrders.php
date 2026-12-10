@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\MemberOrder;
+use App\Models\WechatVirtualOrder;
 use App\Services\Order\WechatVirtualOrderService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
@@ -17,7 +18,8 @@ class ReconcileWechatVirtualOrders extends Command
     {
         $orderNo = $this->option('order');
         if ($orderNo !== null) {
-            $order = MemberOrder::query()->where('order_no', $orderNo)->whereNotNull('wechat_virtual_openid')->first();
+            $order = WechatVirtualOrder::query()->with('memberOrder')->whereNotNull('openid')
+                ->whereHas('memberOrder', fn ($orders) => $orders->where('order_no', $orderNo))->first();
             if (!$order) {
                 $this->error('找不到已申请支付参数的订单');
 
@@ -26,7 +28,7 @@ class ReconcileWechatVirtualOrders extends Command
 
             try {
                 $orders->reconcile($order);
-                $this->info($orderNo . ' ' . $order->refresh()->pay_status);
+                $this->info($orderNo . ' ' . $order->memberOrder->refresh()->pay_status);
 
                 return self::SUCCESS;
             } catch (\Throwable $exception) {
@@ -37,13 +39,14 @@ class ReconcileWechatVirtualOrders extends Command
         }
 
         $deadline = microtime(true) + 40;
-        $due = MemberOrder::query()->where('wechat_virtual_next_check_at', '<=', now())->orderBy('wechat_virtual_next_check_at')->limit(50)->get();
+        $due = WechatVirtualOrder::query()->with('memberOrder')->whereHas('memberOrder')
+            ->where('next_check_at', '<=', now())->orderBy('next_check_at')->limit(50)->get();
         foreach ($due as $order) {
             if (microtime(true) >= $deadline) {
                 break;
             }
-            $claimed = MemberOrder::query()->whereKey($order->id)->where('wechat_virtual_next_check_at', '<=', now())
-                ->update(['wechat_virtual_next_check_at' => now()->addMinutes(5)]);
+            $claimed = WechatVirtualOrder::query()->whereKey($order->id)->where('next_check_at', '<=', now())
+                ->update(['next_check_at' => now()->addMinutes(5)]);
             if ($claimed === 0) {
                 continue;
             }
@@ -51,10 +54,11 @@ class ReconcileWechatVirtualOrders extends Command
             try {
                 $orders->reconcile($order);
             } catch (\Throwable $exception) {
-                Log::warning('微信虚拟支付查单失败', ['order_no' => $order->order_no, 'error' => $exception->getMessage()]);
+                Log::warning('微信虚拟支付查单失败', ['member_order_id' => $order->member_order_id, 'error' => $exception->getMessage()]);
             } finally {
-                MemberOrder::query()->whereKey($order->id)->where('pay_status', MemberOrder::PAY_STATUS_UNPAID)
-                    ->where('wechat_virtual_signed_at', '<', now()->subDay())->update(['wechat_virtual_next_check_at' => null]);
+                WechatVirtualOrder::query()->whereKey($order->id)->where('signed_at', '<', now()->subDay())
+                    ->whereHas('memberOrder', fn ($orders) => $orders->where('pay_status', MemberOrder::PAY_STATUS_UNPAID))
+                    ->update(['next_check_at' => null]);
             }
         }
 

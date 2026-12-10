@@ -1,5 +1,17 @@
 # 小程序支付页操作说明
 
+## 单次会员的微信虚拟支付
+
+App 识别 `wechat + mini_virtual` 后，用原会员列表的商品 `id` 下单，再请求 `POST /api/payment/mini/url-link`。真机联调传 `order_no` 和 `env_version: "trial"`，从 App 打开返回的 `data.url_link`。体验版需要包含 `pages/pay/index`，测试微信账号需要体验权限。虚拟支付使用现网道具，付款会真实扣款。
+
+1. 支付页在 `onLoad` 保存 `options.order_no` 和 `options.payment_token`。
+2. 用户点击付款时，调用 `wx.login()` 取得新的 `code`。向 `POST /api/payment/mini/virtual/prepay` 提交 `order_no`、`payment_token` 和 `code`。将返回的 `mode`、`signData`、`paySig`、`signature` 原样传给 `wx.requestVirtualPayment`。
+3. 收银台返回后，向 `POST /api/payment/mini/virtual/status` 提交 `order_no` 和 `payment_token`。`data.status` 为 `pending` 时显示「正在确认支付」并每隔几秒查询，直到返回 `paid` 或 `closed`。App 回到前台可用同一个订单号查询 `POST /api/payment/order/status`，得到 `data.pay_status = "paid"` 后刷新会员信息。
+
+用新订单测试微信异步通知时，在生成支付签名后的前五分钟核对通知 `POST`、原会员订单状态和会员到期时间。这段时间自动兜底查单尚未开始。后台支付通道、微信「道具发货通知」填写方式和小程序调用示例见[微信虚拟支付对接与验收](wechat-mini-pay.md#单次会员的微信虚拟支付)。
+
+## 普通小程序支付
+
 App 拿到的链接会打开小程序页面 `pages/pay/index`，并带上参数 `order_no`。这一页负责向用户收这笔订单的款。会员是否到账由服务端处理微信回调，页面上的支付成功只表示收银台完成。
 
 接口业务结果看响应体里的 `status`，不要只看 HTTP 状态码。`status` 为 `200` 表示成功，失败时为 `400`，原因在 `msg`。

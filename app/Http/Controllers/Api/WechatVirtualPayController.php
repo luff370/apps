@@ -43,11 +43,6 @@ class WechatVirtualPayController extends Controller
         return $this->success($this->orderData($order));
     }
 
-    public function entitlements(): JsonResponse
-    {
-        return $this->success(['light_packs' => $this->orders->entitlements((int) $this->getAppId(), authUserId())]);
-    }
-
     public function prepay(Request $request): JsonResponse
     {
         $input = $request->validate(['order_no' => self::ORDER_NUMBER_RULE, 'payment_token' => 'required|string|max:100', 'code' => 'required|string|max:256']);
@@ -96,8 +91,6 @@ class WechatVirtualPayController extends Controller
             'status' => $order->pay_status === MemberOrder::PAY_STATUS_UNPAID ? 'pending' : $order->pay_status,
             'product_name' => $order->product_name,
             'amount' => (int) round($order->member_price * 100),
-            'entitlement' => $order->pay_status === MemberOrder::PAY_STATUS_PAID
-                && $order->refund_status !== MemberOrder::REFUND_STATUS_REFUNDED ? $order->wechat_virtual_entitlement : null,
         ];
     }
 }

@@ -18,6 +18,10 @@ class Handler extends ExceptionHandler
         'current_password',
         'password',
         'password_confirmation',
+        'virtual_app_secret',
+        'virtual_app_key',
+        'virtual_push_token',
+        'virtual_push_aes_key',
     ];
 
     protected $dontReport = [

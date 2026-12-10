@@ -6,6 +6,8 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
+
 /**
  * Class AppPayment
  *
@@ -34,10 +36,12 @@ class AppPayment extends Model
     const UPDATED_AT = 'update_time';
 
     protected $casts = [
+        'virtual_config' => 'encrypted:array',
     ];
 
     protected $hidden = [
         'app_secret',
+        'virtual_config',
     ];
 
     protected $fillable = [
@@ -54,6 +58,7 @@ class AppPayment extends Model
         'status',
         'sort',
         'support_version',
+        'virtual_config',
     ];
 
     const PayChannelWechat = 'wechat';
@@ -73,6 +78,7 @@ class AppPayment extends Model
 
     const PayTypeH5 = 'h5';
     const PayTypeMini = 'mini';
+    const PayTypeMiniVirtual = 'mini_virtual';
 
     /** App 拉起小程序后进入的支付页，query 由客户端拼 order_no。 */
     const MiniPayPath = 'pages/pay/index';
@@ -84,6 +90,7 @@ class AppPayment extends Model
         return [
             self::PayTypeH5 => 'H5支付',
             self::PayTypeMini => '小程序支付',
+            self::PayTypeMiniVirtual => '小程序虚拟支付',
             self::PayTypeApp => 'App支付',
             self::PayTypeContact => '联系人',
         ];
@@ -117,6 +124,11 @@ class AppPayment extends Model
         return trim($version);
     }
 
+    public function scopeWechatVirtual(Builder $query): Builder
+    {
+        return $query->where('pay_channel', self::PayChannelWechat)
+            ->where('pay_type', self::PayTypeMiniVirtual);
+    }
 
     public function app()
     {
