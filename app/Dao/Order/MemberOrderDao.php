@@ -4,6 +4,7 @@ namespace App\Dao\Order;
 
 use App\Dao\BaseDao;
 use App\Models\MemberOrder;
+use App\Models\SystemApp;
 use Illuminate\Database\Eloquent\Builder;
 
 class MemberOrderDao extends BaseDao
@@ -22,6 +23,11 @@ class MemberOrderDao extends BaseDao
 
         if (!empty($where['app_id'])) {
             $query->where('app_id', $where['app_id']);
+        }
+
+        $appIds = SystemApp::normalizeIds($where['app_ids'] ?? []);
+        if ($appIds) {
+            $query->whereIn('app_id', $appIds);
         }
 
         if (!empty($where['member_type'])) {
@@ -51,7 +57,7 @@ class MemberOrderDao extends BaseDao
         }
 
         if (!empty($where['market_channel'])) {
-            $query->whereIn('market_channel', \App\Models\SystemApp::marketChannelAliases((string) $where['market_channel']));
+            $query->whereIn('market_channel', SystemApp::marketChannelAliases((string) $where['market_channel']));
         }
 
         $version = trim((string) ($where['version'] ?? ''));
@@ -91,15 +97,16 @@ class MemberOrderDao extends BaseDao
             }
         }
 
-        if (!empty($where['keyword'])) {
-            $keyword = trim((string) $where['keyword']);
+        $keyword = trim((string) ($where['keyword'] ?? ''));
+        if ($keyword !== '') {
             $query->where(function (Builder $query) use ($keyword) {
                 $query->where('user_id', 'like', "{$keyword}%")
                     ->orWhere('order_no', 'like', "{$keyword}%")
                     ->orWhere('trade_no', 'like', "{$keyword}%")
                     ->orWhere('subscribe_product_id', 'like', "{$keyword}%")
                     ->orWhere('product_name', 'like', "{$keyword}%")
-                    ->orWhere('version', 'like', "{$keyword}%");
+                    ->orWhere('version', 'like', "{$keyword}%")
+                    ->orWhereHas('user', fn (Builder $user) => $user->where('account', 'like', "{$keyword}%"));
             });
         }
 

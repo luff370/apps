@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use App\Support\Utils\Token;
 use App\Services\User\UserServices;
 use App\Http\Controllers\Admin\Controller;
+use DateTimeImmutable;
 
 class UserController extends Controller
 {
@@ -334,10 +335,31 @@ class UserController extends Controller
             ['status', 1],
             ['is_vip', 0],
             ['password', ''],
-            ['overdue_time', ''],
         ]);
         $data['status'] = ((int) $data['status']) ? '1' : '0';
-        $data['overdue_time'] = strtotime($data['overdue_time']);
+
+        $overdueDate = request()->input('overdue_time') ?? '';
+        if (!is_string($overdueDate)) {
+            return $this->fail('请输入有效的会员到期日期，格式为 YYYY-MM-DD');
+        }
+        $overdueDate = trim($overdueDate);
+        if ($overdueDate !== '') {
+            $date = preg_match('/^\d{4}-\d{2}-\d{2}$/D', $overdueDate)
+                ? DateTimeImmutable::createFromFormat('!Y-m-d', $overdueDate)
+                : false;
+            if (!$date || $date->format('Y-m-d') !== $overdueDate || $date->getTimestamp() <= 0) {
+                return $this->fail('请输入有效的会员到期日期，格式为 YYYY-MM-DD');
+            }
+
+            $data['overdue_time'] = $date->getTimestamp();
+        } elseif ((int) $data['is_vip'] === 1) {
+            $user = $this->service->getUserInfo((int) $id, ['vip_type']);
+            if (!$user || (int) $user['vip_type'] !== 2) {
+                return $this->fail('请填写会员到期日期');
+            }
+        } elseif (request()->has('overdue_time')) {
+            $data['overdue_time'] = 0;
+        }
 
         if (!empty($data['phone'])) {
             if (!preg_match("/^1[3456789]\d{9}$/", $data['phone'])) {

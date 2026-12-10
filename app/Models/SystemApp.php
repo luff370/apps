@@ -90,6 +90,19 @@ class SystemApp extends Model
         'update_time',
     ];
 
+    public static function normalizeIds(mixed $ids): array
+    {
+        $appIds = [];
+        foreach ((array) $ids as $value) {
+            $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($id !== false) {
+                $appIds[$id] = $id;
+            }
+        }
+
+        return array_values($appIds);
+    }
+
     public static function platformsMap(): array
     {
         return [

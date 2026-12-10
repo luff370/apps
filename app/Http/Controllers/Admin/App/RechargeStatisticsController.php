@@ -21,6 +21,7 @@ class RechargeStatisticsController extends Controller
     {
         return $this->success($service->rechargeSummary($request->only([
             'app_id',
+            'app_ids',
             'start_date',
             'end_date',
             'market_channel',
@@ -37,6 +38,7 @@ class RechargeStatisticsController extends Controller
     {
         return $this->success($service->rechargeTrend($request->only([
             'app_id',
+            'app_ids',
             'start_date',
             'end_date',
             'metric',

@@ -41,7 +41,9 @@ class UserController extends Controller
             'is_vip' => $userInfo['is_vip'],
             'vip_type' => $userInfo['vip_type'],
             'alipay_user_id' => $userInfo['alipay_user_id'],
-            'overdue_time' => $userInfo['is_vip'] ? Carbon::parse($userInfo['overdue_time'])->toDateString() : null,
+            'overdue_time' => $userInfo['is_vip'] && $userInfo['overdue_time'] > 0
+                ? date('Y-m-d', $userInfo['overdue_time'])
+                : null,
         ];
 
         switch ($this->getAppId()) {

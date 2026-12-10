@@ -884,6 +884,7 @@ class OperationStatisticsService
 
         return [
             'app_id' => (int)($filter['app_id'] ?? 0),
+            'app_ids' => SystemApp::normalizeIds($filter['app_ids'] ?? []),
             'market_channel' => $marketChannel === 'all' ? '' : $marketChannel,
             'version' => $version === 'all' ? '' : $version,
         ];
@@ -901,9 +902,7 @@ class OperationStatisticsService
     {
         $marketChannel = trim((string)($filter['market_channel'] ?? ''));
 
-        return $query
-            ->when($filter['app_id'] > 0, fn (Builder $query) => $query->where('app_id', $filter['app_id']))
-            ->when(!empty($filter['app_ids']), fn (Builder $query) => $query->whereIn('app_id', $filter['app_ids']))
+        return $this->applyAppFilter($query, $filter)
             ->when(
                 $marketChannel !== '',
                 fn (Builder $query) => $query->whereIn('market_channel', SystemApp::marketChannelAliases($marketChannel)),
@@ -927,10 +926,16 @@ class OperationStatisticsService
 
     private function applyRechargeFilter(Builder $query, array $filter): Builder
     {
-        return $query
-            ->when($filter['app_id'] > 0, fn (Builder $query) => $query->where('app_id', $filter['app_id']))
+        return $this->applyAppFilter($query, $filter)
             ->when($filter['market_channel'] !== '', fn (Builder $query) => $query->where('market_channel', $filter['market_channel']))
             ->when($filter['version'] !== '', fn (Builder $query) => $query->where('version', $filter['version']));
+    }
+
+    private function applyAppFilter(Builder $query, array $filter): Builder
+    {
+        return $query
+            ->when($filter['app_id'] > 0, fn (Builder $query) => $query->where('app_id', $filter['app_id']))
+            ->when(!empty($filter['app_ids']), fn (Builder $query) => $query->whereIn('app_id', $filter['app_ids']));
     }
 
     private function filterSubscriptionByMemberOrder(Builder $query, array $filter): Builder
@@ -954,8 +959,7 @@ class OperationStatisticsService
 
         return (int) UserUuid::query()
             ->whereBetween('created_at', [$start->copy()->startOfDay(), $end->copy()->endOfDay()])
-            ->when($filter['app_id'] > 0, fn (Builder $query) => $query->where('app_id', $filter['app_id']))
-            ->when(!empty($filter['app_ids']), fn (Builder $query) => $query->whereIn('app_id', $filter['app_ids']))
+            ->tap(fn (Builder $query) => $this->applyAppFilter($query, $filter))
             ->when(
                 $filter['market_channel'] !== '',
                 fn (Builder $query) => $query->whereIn('market_channel', SystemApp::marketChannelAliases($filter['market_channel']))
@@ -974,8 +978,7 @@ class OperationStatisticsService
 
         return (int) User::query()
             ->whereBetween('reg_time', [$start->copy()->startOfDay()->timestamp, $end->copy()->endOfDay()->timestamp])
-            ->when($filter['app_id'] > 0, fn (Builder $query) => $query->where('app_id', $filter['app_id']))
-            ->when(!empty($filter['app_ids']), fn (Builder $query) => $query->whereIn('app_id', $filter['app_ids']))
+            ->tap(fn (Builder $query) => $this->applyAppFilter($query, $filter))
             ->when(
                 $filter['market_channel'] !== '',
                 fn (Builder $query) => $query->whereIn('market_channel', SystemApp::marketChannelAliases($filter['market_channel']))
@@ -1014,8 +1017,7 @@ class OperationStatisticsService
         $dailyCounts = UserAccessLog::query()
             ->where('uuid', '<>', '')
             ->whereBetween('created_at', [$start->copy()->startOfDay(), $end->copy()->endOfDay()])
-            ->when($filter['app_id'] > 0, fn (Builder $query) => $query->where('app_id', $filter['app_id']))
-            ->when(!empty($filter['app_ids']), fn (Builder $query) => $query->whereIn('app_id', $filter['app_ids']))
+            ->tap(fn (Builder $query) => $this->applyAppFilter($query, $filter))
             ->where('version', $filter['version'])
             ->when(
                 $filter['market_channel'] !== '',
@@ -1044,7 +1046,7 @@ class OperationStatisticsService
 
         $subscription = SubscriptionOrder::query()
             ->where('is_trial_period', 1)
-            ->when($filter['app_id'] > 0, fn (Builder $query) => $query->where('app_id', $filter['app_id']))
+            ->tap(fn (Builder $query) => $this->applyAppFilter($query, $filter))
             ->when($this->hasOrderDimensionFilter($filter), fn (Builder $query) => $this->filterSubscriptionByMemberOrder($query, $filter))
             ->whereBetween('purchase_date', [$start->copy()->startOfDay(), $end->copy()->endOfDay()])
             ->distinct('user_id')
@@ -1061,7 +1063,7 @@ class OperationStatisticsService
         $query = SubscriptionOrder::query()
             ->where('status', 'active')
             ->where('is_trial_period', 0)
-            ->when($filter['app_id'] > 0, fn (Builder $query) => $query->where('app_id', $filter['app_id']))
+            ->tap(fn (Builder $query) => $this->applyAppFilter($query, $filter))
             ->when($this->hasOrderDimensionFilter($filter), fn (Builder $query) => $this->filterSubscriptionByMemberOrder($query, $filter))
             ->whereBetween('renewal_date', [$start->copy()->startOfDay(), $end->copy()->endOfDay()]);
 
@@ -1078,7 +1080,7 @@ class OperationStatisticsService
     {
         $query = SubscriptionOrder::query()
             ->whereNotNull('cancellation_date')
-            ->when($filter['app_id'] > 0, fn (Builder $query) => $query->where('app_id', $filter['app_id']))
+            ->tap(fn (Builder $query) => $this->applyAppFilter($query, $filter))
             ->when($this->hasOrderDimensionFilter($filter), fn (Builder $query) => $this->filterSubscriptionByMemberOrder($query, $filter))
             ->whereBetween('cancellation_date', [$start->copy()->startOfDay(), $end->copy()->endOfDay()]);
 

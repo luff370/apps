@@ -573,7 +573,9 @@ class UserServices extends Service
                 // 会员类型
                 $item['vip_name'] = User::vipTypeMap()[$item['vip_type']] ?? '';
                 $item['labels'] = $userlabel[$item['id']] ?? '';
-                $item['overdue_time'] = $item['is_vip'] ? Carbon::parse($item['overdue_time'])->toDateString() : '';
+                $item['overdue_time'] = $item['is_vip'] && $item['overdue_time'] > 0
+                    ? date('Y-m-d', $item['overdue_time'])
+                    : '';
                 // 应用名称
                 $item['app_name'] = $apps[$item['app_id']] ?? '';
                 // 应用平台、渠道
@@ -608,7 +610,8 @@ class UserServices extends Service
         $f[] = Form::input('password', '登录密码')->type('password')->placeholder('不改密码请留空');
         $f[] = Form::input('nickname', '昵称', $user['nickname'])->disabled(false);
         $f[] = Form::radio('is_vip', '用户类型', (int) $user['is_vip'])->options([['value' => 0, 'label' => '普通用户'], ['value' => 1, 'label' => '会员用户']]);
-        $f[] = Form::date('overdue_time', '会员时效', $user['overdue_time'] ? date('Y-m-d', $user['overdue_time']) : '');
+        $f[] = Form::input('overdue_time', '会员到期日期', $user['overdue_time'] > 0 ? date('Y-m-d', $user['overdue_time']) : '')
+            ->placeholder('请输入到期日期，格式为 YYYY-MM-DD');
         $f[] = Form::select('app_id', '所属应用', $user['app_id'])->options(FormOptions::systemApps())->disabled(true);
         $f[] = Form::input('app_version', '版本号', $user['app_version'])->disabled(true);
         $f[] = Form::input('platform', '渠道', $user['platform'])->disabled(true);
