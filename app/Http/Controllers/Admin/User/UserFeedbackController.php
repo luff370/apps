@@ -42,6 +42,13 @@ class UserFeedbackController extends Controller
         $data = $this->getMore([
             ['recover_content', '']
         ]);
+        if (!is_string($data['recover_content'])) {
+            return $this->fail('回复内容必须为文本');
+        }
+        if (mb_strlen($data['recover_content']) > 500) {
+            return $this->fail('回复内容不能超过500字');
+        }
+
         $data['status'] = 1;
         $data['admin_name'] = adminInfo()['real_name'] ?? '未知';
 
