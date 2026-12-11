@@ -25,66 +25,72 @@ class PaymentService extends Service
                 if (!$order) {
                     throw new ApiException('订单获取失败');
                 }
-                $virtual = $order->pay_source === MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL;
-                if ($virtual !== ($payment['pay_type'] === MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL)) {
+                if ($order->pay_source === MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL
+                    || $payment['pay_type'] === MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL) {
                     throw new ApiException('支付渠道与订单不匹配');
                 }
                 if ($order->pay_status === MemberOrder::PAY_STATUS_PAID) {
                     return;
                 }
 
-                $member = User::query()->where('id', $order->user_id)->lockForUpdate()->first();
-                if (!$member) {
-                    throw new ApiException('用户信息获取失败');
-                }
-
-                $order->trade_no = $tradeNo;
-                $order->pay_status = MemberOrder::PAY_STATUS_PAID;
-                $order->member_status = MemberOrder::MEMBER_STATUS_ACTIVE;
-                if ($virtual) {
-                    $order->paid = true;
-                } else {
-                    $order->mch_id = $payment['mch_id'];
-                }
-                $order->pay_price = $amount;
+                $order->mch_id = $payment['mch_id'];
                 $order->pay_type = $payment['pay_channel'];
                 $order->pay_source = $payment['pay_type'];
-                $order->pay_time = time();
-                $order->save();
-
-                $overdueTime = today()->endOfDay();
-                if ($member['is_vip'] == 1) {
-                    $overdueTime = Carbon::parse($member['overdue_time']);
-                }
-
-                switch ($order['member_type']) {
-                    case 'year':
-                        $overdueTime = $overdueTime->addYears($order['quantity']);
-                        break;
-                    case 'quarter':
-                        $overdueTime = $overdueTime->addMonths($order['quantity'] * 3);
-                        break;
-                    case 'month':
-                        $overdueTime = $overdueTime->addMonths($order['quantity']);
-                        break;
-                    case 'week':
-                        $overdueTime = $overdueTime->addWeeks($order['quantity']);
-                        break;
-                    case 'day':
-                        $overdueTime = $overdueTime->addDays($order['quantity']);
-                        break;
-                }
-                $member->is_vip = 1;
-                $member->vip_type = 1;
-                $member->overdue_time = $overdueTime->unix();
-                $member->expires_date = $overdueTime->toDateTimeString();
-                $member->save();
-
-                Log::info('会员订单支付成功回调处理成功', ['order_no' => $orderNo]);
+                $this->recordPayment($order, $tradeNo, $amount);
             });
         } catch (\Exception $exception) {
             Log::error('会员订单支付成功回调处理失败：' . $exception->getMessage());
             throw new ApiException($exception->getMessage());
         }
+    }
+
+    /**
+     * 调用方在事务内锁定订单、校验支付渠道和支付状态后记账。
+     *
+     * @throws ApiException
+     */
+    public function recordPayment(MemberOrder $order, $tradeNo, $amount): void
+    {
+        $member = User::query()->where('id', $order->user_id)->lockForUpdate()->first();
+        if (!$member) {
+            throw new ApiException('用户信息获取失败');
+        }
+
+        $order->trade_no = $tradeNo;
+        $order->pay_status = MemberOrder::PAY_STATUS_PAID;
+        $order->member_status = MemberOrder::MEMBER_STATUS_ACTIVE;
+        $order->pay_price = $amount;
+        $order->pay_time = time();
+        $order->save();
+
+        $overdueTime = today()->endOfDay();
+        if ($member['is_vip'] == 1) {
+            $overdueTime = Carbon::parse($member['overdue_time']);
+        }
+
+        switch ($order['member_type']) {
+            case 'year':
+                $overdueTime = $overdueTime->addYears($order['quantity']);
+                break;
+            case 'quarter':
+                $overdueTime = $overdueTime->addMonths($order['quantity'] * 3);
+                break;
+            case 'month':
+                $overdueTime = $overdueTime->addMonths($order['quantity']);
+                break;
+            case 'week':
+                $overdueTime = $overdueTime->addWeeks($order['quantity']);
+                break;
+            case 'day':
+                $overdueTime = $overdueTime->addDays($order['quantity']);
+                break;
+        }
+        $member->is_vip = 1;
+        $member->vip_type = 1;
+        $member->overdue_time = $overdueTime->unix();
+        $member->expires_date = $overdueTime->toDateTimeString();
+        $member->save();
+
+        Log::info('会员订单支付成功回调处理成功', ['order_no' => $order->order_no]);
     }
 }

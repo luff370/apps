@@ -10,6 +10,48 @@ App 识别 `wechat + mini_virtual` 后，用原会员列表的商品 `id` 下单
 
 用新订单测试微信异步通知时，在生成支付签名后的前五分钟核对通知 `POST`、原会员订单状态和会员到期时间。这段时间自动兜底查单尚未开始。后台支付通道、微信「道具发货通知」填写方式和小程序调用示例见[微信虚拟支付对接与验收](wechat-mini-pay.md#单次会员的微信虚拟支付)。
 
+## 共用支付页
+
+两种支付共用 `pages/pay/index` 时，后端生成的虚拟支付链接带 `order_no` 和 `payment_token`，已有普通支付链接只带 `order_no`。页面在 `onLoad` 读取参数，在用户点击付款时按下面的规则调用接口。
+
+| 页面参数 | 付款方式 |
+| --- | --- |
+| 有 `order_no` 和 `payment_token` | `/api/payment/mini/virtual/prepay` → `wx.requestVirtualPayment` → `/api/payment/mini/virtual/status` |
+| 有 `order_no`，链接里没有 `payment_token` 字段 | 原 `/api/payment/mini/prepay` → `wx.requestPayment`，App 继续用原接口查到账 |
+| 缺少 `order_no`，或链接带了空的 `payment_token` | 禁用付款按钮，提示从 App 重新打开支付链接 |
+
+将下面两个方法合并到现有 `Page`。把原普通支付按钮回调改名为 `payOrdinary`，由它继续执行原付款逻辑。`payVirtual` 调用虚拟支付示例里的 `payVirtualOrder`，处理返回的状态和错误提示。两条分支各自沿用 `paying` 锁定付款按钮。
+
+```javascript
+onLoad(options) {
+  const orderNo = options.order_no || ''
+  const paymentToken = options.payment_token || ''
+  const isVirtual = Object.prototype.hasOwnProperty.call(options, 'payment_token')
+  const canPay = Boolean(orderNo && (!isVirtual || paymentToken))
+
+  this.setData({
+    orderNo,
+    paymentToken,
+    isVirtual,
+    canPay,
+    message: canPay ? '' : '请从 App 重新打开支付链接'
+  })
+},
+
+onPay() {
+  const { orderNo, paymentToken, isVirtual, canPay, paying } = this.data
+  if (!canPay || paying) return
+
+  if (isVirtual) {
+    return this.payVirtual(orderNo, paymentToken)
+  }
+
+  return this.payOrdinary()
+}
+```
+
+按钮可用 `disabled="{{!canPay || paying}}"`。虚拟支付凭证过期或校验失败时，提示用户回到 App 为原订单重新生成链接，继续走虚拟支付分支。后台的「支持版本」填写和验证方式见[支持版本怎么填](wechat-mini-pay.md#支持版本怎么填)。
+
 ## 普通小程序支付
 
 App 拿到的链接会打开小程序页面 `pages/pay/index`，并带上参数 `order_no`。这一页负责向用户收这笔订单的款。会员是否到账由服务端处理微信回调，页面上的支付成功只表示收银台完成。
@@ -22,7 +64,7 @@ App 拿到的链接会打开小程序页面 `pages/pay/index`，并带上参数 
 
 这个接口不带 App 的 Device-Env，也不带登录 token。
 
-## 1. 准备页面
+### 1. 准备页面
 
 在小程序工程里新增页面，路径必须是 `pages/pay/index`。`app.json` 里注册：
 
@@ -38,7 +80,7 @@ App 拿到的链接会打开小程序页面 `pages/pay/index`，并带上参数 
 
 页面要出现在已经发布的线上版本里。开发者工具里能打开、但还没发版时，生成链接会失败。
 
-## 2. 页面打开时做什么
+### 2. 页面打开时做什么
 
 `onLoad` 只保存订单号，不要在这里调支付。
 
@@ -65,7 +107,7 @@ Page({
 
 没有 `order_no` 时隐藏支付按钮，提示用户回到 App 重新发起。
 
-## 3. 用户点击后再支付
+### 3. 用户点击后再支付
 
 `wx.requestPayment` 要放在按钮的点击回调里。放在 `onLoad` 里自动拉起，会被微信拒绝。
 
@@ -161,7 +203,7 @@ fail(message) {
 
 `timeStamp`、`nonceStr`、`package`、`signType`、`paySign` 按接口返回原样传入。`timeStamp` 用字符串。不要自己拼 `package`，也不要改签名。
 
-## 4. 预下单接口
+### 4. 预下单接口
 
 `POST /api/payment/mini/prepay`
 
@@ -208,7 +250,7 @@ fail(message) {
 | 微信商户证书未配置 | 同上 |
 | 微信支付失败，请稍后重试 | 允许重新点击支付 |
 
-## 5. 支付之后
+### 5. 支付之后
 
 `wx.requestPayment` 的 `success` 只表示用户在收银台完成了操作。页面提示「请返回 App 查看结果」，不要在小程序里把会员标成已开通。
 

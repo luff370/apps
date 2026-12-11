@@ -9,11 +9,13 @@ use App\Models\AppPayment;
 use App\Models\MemberOrder;
 use App\Models\User;
 use App\Models\WechatVirtualOrder;
+use App\Services\Order\PaymentService;
 use App\Support\Utils\Token;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -290,6 +292,9 @@ class WechatVirtualPayTest extends TestCase
         $notification = $this->delivery($order, 'member_quarter');
         $wrongPrice = $notification;
         $wrongPrice['GoodsInfo']['OrigPrice'] = 500;
+        $unknownOrder = $notification;
+        $unknownOrder['OutTradeNo'] = 'Vunknown';
+        Log::spy();
         $this->push($notification, self::APP_ID, 'bad-signature')->assertForbidden();
         $this->push($notification, 'wxotherappid')->assertForbidden();
         $otherAppId = 'wxfedcba9876543210';
@@ -298,7 +303,20 @@ class WechatVirtualPayTest extends TestCase
             'mini_app_secret' => 'other-app-secret',
         ] + $app]);
         $this->push($notification, $otherAppId, routeAppId: $otherAppId)->assertJsonPath('ErrCode', 1);
+        $this->push($unknownOrder)->assertJsonPath('ErrCode', 1);
         $this->push($wrongPrice)->assertJsonPath('ErrCode', 1);
+        Log::shouldHaveReceived('warning')->with('微信虚拟支付通知校验失败', [
+            'mini_app_id' => self::APP_ID, 'method' => 'POST', 'reason' => '通知签名不匹配',
+        ])->once();
+        Log::shouldHaveReceived('error')->with('微信虚拟支付通知到账失败', [
+            'mini_app_id' => self::APP_ID, 'order_no' => 'Vunknown', 'original_amount_fen' => 600,
+            'paid_amount_fen' => 600, 'reason' => '微信虚拟支付通知的订单号不存在',
+        ])->once();
+        Log::shouldHaveReceived('error')->with('微信虚拟支付通知到账失败', [
+            'mini_app_id' => self::APP_ID, 'order_no' => $order['order_no'], 'original_amount_fen' => 500,
+            'paid_amount_fen' => 600, 'reason' => '微信虚拟支付金额与订单不匹配，订单金额 600 分',
+        ])->once();
+        $this->assertFalse(User::query()->findOrFail(7)->is_vip);
         $this->push($notification)->assertOk()->assertContent('success');
         $member = User::query()->findOrFail(7);
         $this->assertTrue($member->is_vip);
@@ -394,6 +412,36 @@ class WechatVirtualPayTest extends TestCase
         $this->assertDatabaseHas('member_orders', $existing);
         $this->assertDatabaseCount('wechat_virtual_orders', 0);
         $this->assertDatabaseHas('member_products', ['id' => 11, 'pay_product_id' => 'client-product-11', 'price' => 6]);
+    }
+
+    public function test_ordinary_payment_settlement_keeps_its_merchant_and_membership_rules(): void
+    {
+        $this->migrateVirtualPayments();
+        $this->freezeTime();
+        $payments = app(PaymentService::class);
+        $channels = [7 => ['wechat', 'mini'], 8 => ['alipay', 'app']];
+
+        foreach ($channels as $userId => [$channel, $type]) {
+            $headers = ['Token' => Token::generate(['user_id' => $userId])] + $this->appHeaders;
+            $orderNo = $this->postJson('/api/member/order', ['product_id' => 11], $headers)
+                ->assertJsonPath('status', 200)
+                ->assertJsonMissingPath('data.payment_token')
+                ->json('data.order_no');
+            $config = ['pay_channel' => $channel, 'pay_type' => $type, 'mch_id' => '12345678'];
+
+            $payments->paySuccessful($orderNo, 'test-trade', 6, $config);
+            $payments->paySuccessful($orderNo, 'test-trade', 6, $config);
+
+            $this->assertDatabaseHas('member_orders', [
+                'order_no' => $orderNo, 'pay_type' => $channel, 'pay_source' => $type, 'mch_id' => '12345678',
+                'pay_status' => 'paid', 'pay_price' => 6, 'trade_no' => 'test-trade', 'paid' => false,
+            ]);
+            $member = User::query()->findOrFail($userId);
+            $this->assertTrue($member->is_vip);
+            $this->assertSame(today()->endOfDay()->addMonth()->timestamp, $member->overdue_time);
+        }
+
+        $this->assertDatabaseCount('wechat_virtual_orders', 0);
     }
 
     private function migrateVirtualPayments(): void

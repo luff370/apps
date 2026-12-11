@@ -10,6 +10,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 
 class WechatVirtualPayController extends Controller
 {
@@ -62,19 +63,40 @@ class WechatVirtualPayController extends Controller
     public function notify(Request $request, string $appId, WechatVirtualPay $wechat, WechatMessagePush $push): Response
     {
         $config = $wechat->appForPush($appId);
-        abort_if($config === null, 404);
-        if ($request->isMethod('GET')) {
-            return response($push->verifyUrl($request, $config['push_token']), 200, ['Content-Type' => 'text/plain']);
+        if ($config === null) {
+            Log::warning('微信虚拟支付通知配置未找到', ['mini_app_id' => $appId]);
+            abort(404);
         }
 
-        $event = $push->event($request, $appId, $config['push_token'], $config['push_aes_key']);
+        try {
+            if ($request->isMethod('GET')) {
+                return response($push->verifyUrl($request, $config['push_token']), 200, ['Content-Type' => 'text/plain']);
+            }
+
+            $event = $push->event($request, $appId, $config['push_token'], $config['push_aes_key']);
+        } catch (AccessDeniedHttpException $exception) {
+            Log::warning('微信虚拟支付通知校验失败', [
+                'mini_app_id' => $appId,
+                'method' => $request->method(),
+                'reason' => $exception->getMessage(),
+            ]);
+
+            throw new AccessDeniedHttpException();
+        }
+
         if ($event['Event'] === 'xpay_goods_deliver_notify') {
             try {
                 $this->orders->deliverFromPush($appId, $event);
             } catch (\Throwable $exception) {
-                Log::error('微信虚拟支付发货失败', [
-                    'order_no' => $event['OutTradeNo'] ?? null,
-                    'error' => $exception->getMessage(),
+                $orderNo = $event['OutTradeNo'] ?? null;
+                $originalAmount = $event['GoodsInfo']['OrigPrice'] ?? null;
+                $paidAmount = $event['GoodsInfo']['ActualPrice'] ?? null;
+                Log::error('微信虚拟支付通知到账失败', [
+                    'mini_app_id' => $appId,
+                    'order_no' => is_string($orderNo) ? $orderNo : null,
+                    'original_amount_fen' => is_int($originalAmount) ? $originalAmount : null,
+                    'paid_amount_fen' => is_int($paidAmount) ? $paidAmount : null,
+                    'reason' => $exception->getMessage(),
                 ]);
 
                 return response()->json(['ErrCode' => 1, 'ErrMsg' => 'delivery failed']);

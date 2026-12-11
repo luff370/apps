@@ -156,23 +156,28 @@ class WechatVirtualOrderService
 
     public function deliverFromPush(string $miniAppId, array $event): void
     {
-        if (!is_string($event['OutTradeNo'] ?? null)) {
-            throw new ApiException('虚拟支付发货通知缺少订单号');
+        $orderNo = $event['OutTradeNo'] ?? null;
+        if (!is_string($orderNo) || $orderNo === '') {
+            throw new ApiException('微信虚拟支付通知缺少订单号');
         }
         $order = MemberOrder::query()->where([
             'pay_source' => MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL,
-            'order_no' => $event['OutTradeNo'],
+            'order_no' => $orderNo,
         ])->first();
-        if (!$order || $this->wechat->app($order->app_id, includeDisabled: true)['mini_app_id'] !== $miniAppId) {
-            throw new ApiException('虚拟支付发货通知与订单不匹配');
+        if (!$order) {
+            throw new ApiException('微信虚拟支付通知的订单号不存在');
+        }
+        if ($this->wechat->app($order->app_id, includeDisabled: true)['mini_app_id'] !== $miniAppId) {
+            throw new ApiException('微信虚拟支付通知的 AppID 与订单不匹配');
         }
         $virtualOrder = $this->virtualOrder($order);
         $goods = $event['GoodsInfo'] ?? [];
         if ($virtualOrder->openid === null || $virtualOrder->openid !== ($event['OpenId'] ?? null)
-            || $virtualOrder->env !== ($event['Env'] ?? null) || $virtualOrder->wechat_product_id !== ($goods['ProductId'] ?? null)
-            || ($goods['Quantity'] ?? null) !== 1
-            || (isset($goods['Attach']) && $goods['Attach'] !== $order->order_no)) {
-            throw new ApiException('虚拟支付发货通知与订单不匹配');
+            || $virtualOrder->env !== ($event['Env'] ?? null)) {
+            throw new ApiException('微信虚拟支付通知的付款账号或环境与订单不匹配');
+        }
+        if ($virtualOrder->wechat_product_id !== ($goods['ProductId'] ?? null) || ($goods['Quantity'] ?? null) !== 1) {
+            throw new ApiException('微信虚拟支付通知的道具或数量与订单不匹配');
         }
 
         $transactionId = $event['WeChatPayInfo']['TransactionId'] ?? null;
@@ -221,29 +226,25 @@ class WechatVirtualOrderService
         ?string $transactionId,
         bool $acknowledged
     ): void {
-        if (!is_int($originalAmount) || $originalAmount !== $this->amountInFen($order->member_price)
-            || !is_int($paidAmount) || $paidAmount < 0 || $paidAmount > $originalAmount) {
-            throw new ApiException('微信虚拟支付金额与订单不匹配');
-        }
         if (app()->isProduction() && $virtualOrder->env !== 0) {
             throw new ApiException('生产环境不处理沙箱订单');
         }
 
-        DB::transaction(function () use ($order, $virtualOrder, $paidAmount, $transactionId, $acknowledged) {
+        DB::transaction(function () use ($order, $virtualOrder, $originalAmount, $paidAmount, $transactionId, $acknowledged) {
             $locked = $this->lock($order);
+            if ($locked->pay_source !== MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL) {
+                throw new ApiException('支付渠道与订单不匹配');
+            }
+            $expectedAmount = $this->amountInFen($locked->member_price);
+            if ($originalAmount !== $expectedAmount || !is_int($paidAmount) || $paidAmount < 0 || $paidAmount > $expectedAmount) {
+                throw new ApiException("微信虚拟支付金额与订单不匹配，订单金额 {$expectedAmount} 分");
+            }
             if ($locked->pay_status === MemberOrder::PAY_STATUS_CLOSED) {
                 throw new ApiException('虚拟支付订单已关闭');
             }
             if ($locked->pay_status !== MemberOrder::PAY_STATUS_PAID) {
-                $this->payments->paySuccessful(
-                    $locked->order_no,
-                    $transactionId ?: $locked->order_no,
-                    $paidAmount / 100,
-                    [
-                        'pay_channel' => Payment::PAY_CHANNEL_WX,
-                        'pay_type' => MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL,
-                    ]
-                );
+                $locked->paid = true;
+                $this->payments->recordPayment($locked, $transactionId ?: $locked->order_no, $paidAmount / 100);
             } elseif ($this->amountInFen($locked->pay_price) !== $paidAmount) {
                 throw new ApiException('微信虚拟支付实付金额不一致');
             }
