@@ -17,7 +17,7 @@ class PaymentController extends Controller
      */
     public function index(): \Illuminate\Http\JsonResponse
     {
-        $args = $this->getMore(['type', '']);
+        $args = $this->getMore(['type', 'is_enable']);
         $data = $this->service->getAll($args);
 
         return $this->success($this->service->tidyListData($data));

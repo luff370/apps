@@ -6,7 +6,6 @@ use App\Models\AppPayment;
 use App\Models\SystemPayment;
 use App\Services\App\PaymentService;
 use App\Http\Controllers\Admin\Controller;
-use Illuminate\Validation\Rule;
 
 /**
  * 应用支付管理
@@ -54,6 +53,7 @@ class PaymentController extends Controller
             ['sort', 0],
         ]);
         $isVirtual = $data['pay_type'] === AppPayment::PayTypeMiniVirtual;
+        $info = null;
         if (!empty($data['id'])) {
             $info = $this->service->get($data['id']);
             if (!$info) {
@@ -74,14 +74,28 @@ class PaymentController extends Controller
             return $this->fail('支持版本格式不正确，例如 6.5 或 2.6.5');
         }
         $data['support_version'] = $supportVersion === '' ? null : $supportVersion;
+        if ($isVirtual && $data['pay_channel'] !== AppPayment::PayChannelWechat) {
+            return $this->fail('小程序虚拟支付请选择微信支付渠道');
+        }
+        $merchantId = $data['mch_id'];
+        if (is_int($merchantId)) {
+            $merchantId = (string) $merchantId;
+        }
+        $keepsMerchant = $info && $info->mch_id
+            && (int) $info->app_id === (int) $data['app_id']
+            && $info->pay_channel === $data['pay_channel'] && $info->pay_type === $data['pay_type']
+            && ($merchantId === '' || $merchantId === (string) $info->mch_id);
+        if ($keepsMerchant) {
+            $merchantId = $info->mch_id;
+        } elseif (!is_string($merchantId) || $merchantId === '' || !is_string($data['pay_channel'])
+            || !SystemPayment::query()->where(['type' => $data['pay_channel'], 'mch_id' => $merchantId, 'is_enable' => true])->exists()) {
+            return $this->fail('请选择已启用的支付通道');
+        }
+        $data['mch_id'] = $merchantId;
+
         if ($isVirtual) {
-            if ($data['pay_channel'] !== AppPayment::PayChannelWechat) {
-                return $this->fail('小程序虚拟支付请选择微信支付渠道');
-            }
             $input = request()->validate([
                 'app_id' => 'required|integer|min:1',
-                'mch_id' => ['required', 'regex:/^[0-9]+$/', Rule::exists('system_payments', 'mch_id')
-                    ->where('type', SystemPayment::PayTypeWechat)->where('is_enable', true)],
                 'pay_app_id' => ['required', 'string', 'max:32', 'regex:/^wx[0-9a-zA-Z]+$/'],
                 'virtual_offer_id' => ['required', 'string', 'regex:/^[0-9]{1,32}$/'],
                 'virtual_app_secret' => 'nullable|string|max:128',

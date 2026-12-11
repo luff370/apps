@@ -153,15 +153,11 @@ class WechatVirtualPayTest extends TestCase
         $this->withoutMiddleware([AdminAuthMiddleware::class, AdminLogMiddleware::class]);
         Schema::create('system_apps', fn (Blueprint $table) => $table->id());
         DB::table('system_apps')->insert(['id' => 501]);
-        Schema::create('system_payments', function (Blueprint $table) {
-            $table->id();
-            $table->string('mch_id');
-            $table->string('type');
-            $table->boolean('is_enable');
-        });
+        $this->createSystemPaymentsTable();
         DB::table('system_payments')->insert([
             ['mch_id' => '310000001', 'type' => 'wechat', 'is_enable' => true],
             ['mch_id' => '310000002', 'type' => 'wechat', 'is_enable' => false],
+            ['mch_id' => '310000003', 'type' => 'alipay', 'is_enable' => true],
         ]);
         $input = [
             'app_id' => 501,
@@ -176,7 +172,17 @@ class WechatVirtualPayTest extends TestCase
             'virtual_push_token' => 'AdminPushToken',
             'virtual_push_aes_key' => rtrim(base64_encode(self::AES_KEY), '='),
         ];
-        $this->postJson('/admin/app/payment', ['mch_id' => '310000002'] + $input)->assertJsonPath('status', 400);
+        $ordinaryInput = [
+            'app_id' => 501, 'pay_channel' => 'wechat', 'pay_type' => 'mini', 'pay_app_id' => self::APP_ID,
+            'app_secret' => 'ordinary-app-secret', 'mini_original_id' => 'gh_test', 'mch_id' => '310000001',
+        ];
+        foreach ([$ordinaryInput, $input] as $paymentInput) {
+            foreach (['310000002', '310000003'] as $unavailableChannel) {
+                $this->postJson('/admin/app/payment', ['mch_id' => $unavailableChannel] + $paymentInput)
+                    ->assertJsonPath('status', 400)
+                    ->assertJsonPath('msg', '请选择已启用的支付通道');
+            }
+        }
         $missingPush = array_diff_key($input, array_flip(['virtual_push_token', 'virtual_push_aes_key']));
         $this->postJson('/admin/app/payment', $missingPush)
             ->assertJsonPath('msg', '请填写支付成功通知的 Token 和有效的 EncodingAESKey');
@@ -236,6 +242,61 @@ class WechatVirtualPayTest extends TestCase
         $this->travel(5)->minutes();
         $this->artisan('wechat-virtual-pay:reconcile')->assertSuccessful();
         Http::assertNotSent(fn (Request $request) => str_contains($request->url(), '/xpay/query_order'));
+
+        $this->postJson('/admin/app/payment', $ordinaryInput)->assertJsonPath('status', 200);
+        $this->assertDatabaseHas('app_payments', ['app_id' => 501, 'pay_type' => 'mini', 'mch_id' => '310000001']);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_all_payment_types_use_enabled_merchants_of_the_selected_channel(): void
+    {
+        $this->withoutMiddleware([AdminAuthMiddleware::class, AdminLogMiddleware::class]);
+        $this->createSystemPaymentsTable();
+        $types = ['wechat' => ['h5', 'app', 'mini'], 'alipay' => ['h5', 'app'], 'apple' => ['app'], 'google' => ['app']];
+
+        foreach ($types as $channel => $payTypes) {
+            $enabled = $channel === 'wechat' ? '310000001' : "{$channel}.enabled";
+            $disabled = $channel === 'wechat' ? '310000002' : "{$channel}.disabled";
+            DB::table('system_payments')->insert([
+                ['mch_id' => $enabled, 'type' => $channel, 'is_enable' => true],
+                ['mch_id' => $disabled, 'type' => $channel, 'is_enable' => false],
+            ]);
+            $this->getJson("/admin/system/payment?type={$channel}&is_enable=1")
+                ->assertJsonCount(1, 'data')->assertJsonPath('data.0.mch_id', $enabled);
+
+            foreach ($payTypes as $type) {
+                $input = [
+                    'app_id' => 501, 'pay_channel' => $channel, 'pay_type' => $type, 'pay_app_id' => self::APP_ID,
+                    'app_secret' => 'test-app-secret', 'mini_original_id' => 'gh_test',
+                ];
+                $this->postJson('/admin/app/payment', $input + ['mch_id' => $disabled])
+                    ->assertJsonPath('msg', '请选择已启用的支付通道');
+                $this->postJson('/admin/app/payment', $input + ['mch_id' => $enabled])->assertJsonPath('status', 200);
+                $this->assertDatabaseHas('app_payments', ['pay_channel' => $channel, 'pay_type' => $type, 'mch_id' => $enabled]);
+            }
+        }
+        $this->getJson('/admin/system/payment')->assertJsonCount(8, 'data');
+
+        $legacy = AppPayment::query()->where(['pay_channel' => 'wechat', 'pay_type' => 'mini'])->sole();
+        DB::table('system_payments')->where('mch_id', $legacy->mch_id)->update(['is_enable' => false]);
+        $edit = $legacy->only('id', 'app_id', 'pay_channel', 'pay_type', 'pay_app_id');
+        $this->postJson('/admin/app/payment', $edit + ['mch_id' => '', 'remark' => '原商户保留'])
+            ->assertJsonPath('status', 200);
+        $this->assertSame('310000001', $legacy->refresh()->mch_id);
+        $this->postJson('/admin/app/payment', $edit + ['mch_id' => '310000002'])
+            ->assertJsonPath('msg', '请选择已启用的支付通道');
+        $this->postJson('/api/payment/channels', [], $this->appHeaders)->assertJsonFragment(['pay_type' => 'mini']);
+    }
+
+    private function createSystemPaymentsTable(): void
+    {
+        Schema::create('system_payments', function (Blueprint $table) {
+            $table->id();
+            $table->string('mch_id');
+            $table->string('type');
+            $table->boolean('is_enable');
+        });
     }
 
     public function test_member_fulfillment_requires_a_valid_push_for_the_signed_order(): void
