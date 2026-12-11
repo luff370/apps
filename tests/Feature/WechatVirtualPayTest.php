@@ -40,14 +40,6 @@ class WechatVirtualPayTest extends TestCase
             'database.connections.sqlite.database' => ':memory:',
             'api_obfuscation.enabled' => false,
             'app.key' => 'base64:' . base64_encode(str_repeat('a', 32)),
-            'wechat_virtual_pay.apps.501' => [
-                'mini_app_id' => self::APP_ID,
-                'mini_app_secret' => 'test-app-secret',
-                'offer_id' => '12345678',
-                'app_key' => 'test-app-key',
-                'push_token' => self::PUSH_TOKEN,
-                'push_aes_key' => rtrim(base64_encode(self::AES_KEY), '='),
-            ],
         ]);
         DB::purge('sqlite');
         (require database_path('migrations/2026_05_05_120000_create_app_api_obfuscation_profiles_table.php'))->up();
@@ -81,19 +73,21 @@ class WechatVirtualPayTest extends TestCase
 
     public function test_payment_channels_add_virtual_payment_when_configured_for_the_client_version(): void
     {
+        $this->migrateVirtualPayments();
         $this->createMiniPaymentChannel();
-        $app = config('wechat_virtual_pay.apps.501');
-        unset($app['mini_app_id'], $app['mini_app_secret']);
-        config(['wechat_virtual_pay.apps.501' => $app + ['support_version' => '2.0.0']]);
+        $supportedHeaders = ['App-Version' => '2.0.0'] + $this->appHeaders;
+        $this->postJson('/api/payment/channels', [], $supportedHeaders)
+            ->assertJsonCount(1, 'data')->assertJsonPath('data.0.pay_type', 'mini');
+
+        $virtual = $this->createVirtualPaymentChannel(['support_version' => '2.0.0']);
 
         $this->postJson('/api/payment/channels', [], $this->appHeaders)
             ->assertJsonCount(1, 'data')->assertJsonPath('data.0.pay_type', 'mini');
 
-        $supportedHeaders = ['App-Version' => '2.0.0'] + $this->appHeaders;
         $this->postJson('/api/payment/channels', [], $supportedHeaders)
             ->assertJsonCount(2, 'data')
-            ->assertJsonPath('data.0.mini_original_id', 'gh_test')
-            ->assertJsonPath('data.1', [
+            ->assertJsonPath('data.1.mini_original_id', 'gh_test')
+            ->assertJsonPath('data.0', [
                 'pay_channel' => 'wechat',
                 'pay_channel_name' => '微信支付',
                 'pay_type' => 'mini_virtual',
@@ -102,15 +96,12 @@ class WechatVirtualPayTest extends TestCase
                 'mini_path' => 'pages/pay/index',
             ]);
 
-        config(['wechat_virtual_pay.apps.501.app_key' => '']);
+        $virtual->update(['status' => false]);
         $this->postJson('/api/payment/channels', [], $supportedHeaders)
             ->assertJsonCount(1, 'data')->assertJsonPath('data.0.pay_type', 'mini');
 
-        DB::table('app_payments')->update(['status' => false]);
-        config(['wechat_virtual_pay.apps.501' => [
-            'mini_app_id' => self::APP_ID,
-            'mini_app_secret' => 'test-app-secret',
-        ] + $app]);
+        DB::table('app_payments')->where('pay_type', 'mini')->update(['status' => false]);
+        $virtual->update(['status' => true]);
         $this->postJson('/api/payment/channels', [], $supportedHeaders)
             ->assertJsonCount(1, 'data')->assertJsonPath('data.0.pay_type', 'mini_virtual');
     }
@@ -120,6 +111,18 @@ class WechatVirtualPayTest extends TestCase
         DB::table('app_payments')->insert([
             'app_id' => 501, 'pay_channel' => 'wechat', 'pay_type' => 'mini', 'pay_app_id' => self::APP_ID,
             'app_secret' => 'test-app-secret', 'status' => true, 'mini_original_id' => 'gh_test',
+        ]);
+    }
+
+    private function createVirtualPaymentChannel(array $attributes = []): AppPayment
+    {
+        return AppPayment::query()->create($attributes + [
+            'app_id' => 501, 'pay_channel' => 'wechat', 'pay_type' => 'mini_virtual',
+            'pay_app_id' => self::APP_ID, 'mch_id' => '310000001', 'status' => true,
+            'virtual_config' => [
+                'app_secret' => 'test-app-secret', 'offer_id' => '12345678', 'app_key' => 'test-app-key',
+                'push_token' => self::PUSH_TOKEN, 'push_aes_key' => rtrim(base64_encode(self::AES_KEY), '='),
+            ],
         ]);
     }
 
@@ -302,10 +305,7 @@ class WechatVirtualPayTest extends TestCase
     public function test_member_fulfillment_requires_a_valid_push_for_the_signed_order(): void
     {
         $this->migrateVirtualPayments();
-        $app = config('wechat_virtual_pay.apps.501');
-        unset($app['mini_app_id'], $app['mini_app_secret']);
-        config(['wechat_virtual_pay.apps.501' => $app]);
-        $this->createMiniPaymentChannel();
+        $this->createVirtualPaymentChannel();
         Http::fake([
             'https://api.weixin.qq.com/sns/jscode2session*' => fn (Request $request) => Http::response([
                 'openid' => $request['js_code'] === 'other-code' ? 'other-openid' : 'payer-openid',
@@ -359,10 +359,7 @@ class WechatVirtualPayTest extends TestCase
         $this->push($notification, self::APP_ID, 'bad-signature')->assertForbidden();
         $this->push($notification, 'wxotherappid')->assertForbidden();
         $otherAppId = 'wxfedcba9876543210';
-        config(['wechat_virtual_pay.apps.502' => [
-            'mini_app_id' => $otherAppId,
-            'mini_app_secret' => 'other-app-secret',
-        ] + $app]);
+        $this->createVirtualPaymentChannel(['app_id' => 502, 'pay_app_id' => $otherAppId]);
         $this->push($notification, $otherAppId, routeAppId: $otherAppId)->assertJsonPath('ErrCode', 1);
         $this->push($unknownOrder)->assertJsonPath('ErrCode', 1);
         $this->push($wrongPrice)->assertJsonPath('ErrCode', 1);
@@ -399,6 +396,7 @@ class WechatVirtualPayTest extends TestCase
     public function test_reconciliation_retries_wechat_acknowledgment_without_granting_membership_twice(): void
     {
         $this->migrateVirtualPayments();
+        $this->createVirtualPaymentChannel();
         $this->postJson('/api/member/list', [], $this->appHeaders)->assertJsonFragment([
             'id' => 11, 'pay_product_id' => 'client-product-11', 'price' => 6,
         ]);

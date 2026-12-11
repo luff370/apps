@@ -156,7 +156,7 @@ App 从小程序返回后调用。不需要登录态。
 3. 填「通知 Token」和「EncodingAESKey」，两项分别用于校验微信通知和解密通知内容。保存并启用记录，再打开编辑页复制「支付成功通知」地址。部署时可直接在后台完成这些设置。
 4. 在产品编辑页为原有的单次会员商品填写「微信虚拟道具 ID」。例如，现有月会员填 `month_member`。订单继续沿用原商品的价格和会员时长。
 
-后台记录优先于已有的 `VIRTUAL_*` 环境变量。停用后台记录后，隐藏付款入口并停止新下单，已发起支付的订单继续接收通知和查单。更换小程序或 OfferID 前，先处理完原配置下已发起支付的订单。
+虚拟支付配置统一在应用支付后台填写。停用后台记录后，隐藏付款入口并停止新下单，已发起支付的订单继续接收通知和查单。更换小程序或 OfferID 前，先处理完原配置下已发起支付的订单。
 
 #### 支持版本怎么填
 
@@ -190,7 +190,7 @@ App 从小程序返回后调用。不需要登录态。
 
 | 操作 | POST 路径 | 请求体示例 | 使用返回值 |
 | --- | --- | --- | --- |
-| 获取可用支付通道 | `/api/payment/channels` | `{}` | 在 `data[]` 查找 `pay_channel: "wechat"`、`pay_type: "mini_virtual"`。该项在虚拟支付配置齐备且符合可选的最低版本时返回。 |
+| 获取可用支付通道 | `/api/payment/channels` | `{}` | 在 `data[]` 查找 `pay_channel: "wechat"`、`pay_type: "mini_virtual"`。该项与其他方式一起按通道启用状态和支持版本返回。 |
 | 获取会员产品 | `/api/member/list` | `{}` | 从 `data[]` 取 `id`、`name`、`price`（元）、`validity` 和 `validity_type`。虚拟支付入口使用已配置 `wechat_virtual_product_id` 的单次购买档位。 |
 | 创建会员订单 | `/api/member/order` | `{"product_id":101,"pay_type":"mini_virtual","request_id":"550e8400-e29b-41d4-a716-446655440000"}` | 保存 `data.order_no`。响应也有一小时有效的 `data.payment_token`。 |
 | 获取小程序链接 | `/api/payment/mini/url-link` | `{"order_no":"V0123456789abcdef012","env_version":"trial"}` | 直接打开 `data.url_link`。后端把订单号和支付凭证放进目标页面参数。 |

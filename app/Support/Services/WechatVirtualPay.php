@@ -15,17 +15,14 @@ class WechatVirtualPay
     public function app(int $appId, bool $includeDisabled = false): array
     {
         $payment = AppPayment::query()->wechatVirtual()->where('app_id', $appId)->first();
-        if ($payment) {
-            if (!$includeDisabled && (!$payment->status || !$payment->mch_id)) {
-                throw new ApiException('当前应用未启用微信虚拟支付通道');
-            }
-            $app = $this->settings($payment);
-        } else {
-            $app = config("wechat_virtual_pay.apps.{$appId}", []);
-            if (!empty($app['offer_id'])) {
-                $app = $this->withMiniCredentials($appId, $app);
-            }
+        if (!$payment) {
+            throw new ApiException('当前应用未配置微信虚拟支付');
         }
+        if (!$includeDisabled && (!$payment->status || !$payment->mch_id)) {
+            throw new ApiException('当前应用未启用微信虚拟支付通道');
+        }
+
+        $app = $this->settings($payment);
         if (empty($app['mini_app_id']) || empty($app['mini_app_secret']) || empty($app['offer_id'])) {
             throw new ApiException('当前应用未配置微信虚拟支付');
         }
@@ -36,39 +33,12 @@ class WechatVirtualPay
         return $app;
     }
 
-    public function visibleMiniAppId(int $appId, ?string $clientVersion): ?string
-    {
-        try {
-            $app = $this->app($appId);
-            $env = filter_var($app['env'] ?? 0, FILTER_VALIDATE_INT);
-            if ($env === false || !AppPayment::visibleForVersion($app['support_version'] ?? null, $clientVersion)) {
-                return null;
-            }
-
-            $this->appKey($app, $env);
-
-            return $app['mini_app_id'];
-        } catch (ApiException) {
-            return null;
-        }
-    }
-
     public function appForPush(string $miniAppId): ?array
     {
         $payments = AppPayment::query()->wechatVirtual()->where('pay_app_id', $miniAppId)->get();
         foreach ($payments as $payment) {
             $app = $this->settings($payment);
             if (self::hasPush($app)) {
-                return $app;
-            }
-        }
-
-        foreach (config('wechat_virtual_pay.apps', []) as $appId => $app) {
-            if (!self::hasPush($app) || AppPayment::query()->wechatVirtual()->where('app_id', $appId)->exists()) {
-                continue;
-            }
-            $app = $this->withMiniCredentials((int) $appId, $app);
-            if (($app['mini_app_id'] ?? null) === $miniAppId) {
                 return $app;
             }
         }
@@ -88,32 +58,8 @@ class WechatVirtualPay
         return [
             'mini_app_id' => $payment->pay_app_id,
             'mini_app_secret' => $settings['app_secret'] ?? null,
-            'support_version' => $payment->support_version,
             'env' => 0,
         ] + $settings;
-    }
-
-    private function withMiniCredentials(int $appId, array $app): array
-    {
-        if (!empty($app['mini_app_id']) && !empty($app['mini_app_secret'])) {
-            return $app;
-        }
-        $miniAppId = $app['mini_app_id'] ?? '';
-        $channel = AppPayment::query()->where([
-            'app_id' => $appId,
-            'pay_channel' => AppPayment::PayChannelWechat,
-            'pay_type' => AppPayment::PayTypeMini,
-            'status' => true,
-        ])->when($miniAppId !== '', fn ($query) => $query->where('pay_app_id', $miniAppId))
-            ->where('pay_app_id', '<>', '')
-            ->where('app_secret', '<>', '')
-            ->orderByDesc('sort')->orderByDesc('id')->first(['pay_app_id', 'app_secret']);
-        if ($channel) {
-            $app['mini_app_id'] = $channel->pay_app_id;
-            $app['mini_app_secret'] = !empty($app['mini_app_secret']) ? $app['mini_app_secret'] : $channel->app_secret;
-        }
-
-        return $app;
     }
 
     public function paymentData(MemberOrder $order, WechatVirtualOrder $virtualOrder, array $app, string $sessionKey): array
@@ -139,11 +85,11 @@ class WechatVirtualPay
 
     public function appKey(array $app, int $env): string
     {
-        if (!in_array($env, [0, 1], true) || ($env === 1 && app()->isProduction())) {
+        if ($env !== 0) {
             throw new ApiException('当前环境不可使用此虚拟支付配置');
         }
 
-        $key = $app[$env === 0 ? 'app_key' : 'sandbox_app_key'] ?? '';
+        $key = $app['app_key'] ?? '';
         if ($key === '') {
             throw new ApiException('微信虚拟支付未配置 AppKey');
         }

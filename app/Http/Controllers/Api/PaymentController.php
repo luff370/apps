@@ -9,7 +9,6 @@ use Illuminate\Http\Request;
 use App\Exceptions\ApiException;
 use App\Support\Services\Payment;
 use App\Support\Services\WechatMiniSession;
-use App\Support\Services\WechatVirtualPay;
 use App\Services\Order\PaymentService;
 use App\Services\Order\WechatVirtualOrderService;
 use Illuminate\Support\Facades\Log;
@@ -38,14 +37,13 @@ class PaymentController extends Controller
      *
      * 返回每个“通道 + 支付类型”组合的一条记录（避免重复）
      */
-    public function availableChannels(WechatVirtualPay $virtualPay): \Illuminate\Http\JsonResponse
+    public function availableChannels(): \Illuminate\Http\JsonResponse
     {
         $appId = $this->getAppId();
 
         $payments = AppPayment::query()
             ->where('app_id', $appId)
             ->where('status', true)
-            ->where('pay_type', '<>', AppPayment::PayTypeMiniVirtual)
             ->orderBy('sort', 'desc')
             ->orderBy('id', 'desc')
             ->get([
@@ -60,12 +58,13 @@ class PaymentController extends Controller
 
         $channelsMap = AppPayment::payChannelMap();
         $typesMap = AppPayment::payTypeMap();
+        $clientVersion = $this->getAppVersion();
 
         $seen = [];
         $list = [];
         foreach ($payments as $payment) {
             $key = $payment->pay_channel . '_' . $payment->pay_type;
-            if (!AppPayment::visibleForVersion($payment->support_version, $this->getAppVersion())) {
+            if (!AppPayment::visibleForVersion($payment->support_version, $clientVersion)) {
                 continue;
             }
             if (isset($seen[$key])) {
@@ -83,21 +82,11 @@ class PaymentController extends Controller
             ];
             if ($payment->pay_type === AppPayment::PayTypeMini) {
                 $item['mini_original_id'] = (string) $payment->mini_original_id;
+            }
+            if (in_array($payment->pay_type, [AppPayment::PayTypeMini, AppPayment::PayTypeMiniVirtual], true)) {
                 $item['mini_path'] = AppPayment::MiniPayPath;
             }
             $list[] = $item;
-        }
-
-        $miniAppId = $virtualPay->visibleMiniAppId((int) $appId, $this->getAppVersion());
-        if ($miniAppId !== null) {
-            $list[] = [
-                'pay_channel' => AppPayment::PayChannelWechat,
-                'pay_channel_name' => $channelsMap[AppPayment::PayChannelWechat],
-                'pay_type' => AppPayment::PayTypeMiniVirtual,
-                'pay_type_name' => $typesMap[AppPayment::PayTypeMiniVirtual],
-                'pay_app_id' => $miniAppId,
-                'mini_path' => AppPayment::MiniPayPath,
-            ];
         }
 
         return $this->success($list);
