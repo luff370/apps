@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Models\SystemApp;
 use App\Exceptions\RequestException;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 class MemberOrderService extends Service
@@ -97,6 +98,11 @@ class MemberOrderService extends Service
 
     public function tidyListData($list)
     {
+        // 在响应数组中格式化时间，避免模型把日期字符串转回整数。
+        if ($list instanceof Collection) {
+            $list = $list->toArray();
+        }
+
         $typeMap = MemberOrder::typeMap();
         $payTypeMap = MemberOrder::payTypeMap();
         $memberTypeMap = MemberOrder::memberTypeMap();
@@ -153,15 +159,14 @@ class MemberOrderService extends Service
     /**
      * 按订单商户号取出收款配置，并带上所属企业主体。
      */
-    private function paymentsByMchId($list)
+    private function paymentsByMchId(array $list)
     {
-        $rows = $list instanceof \Illuminate\Support\Collection ? $list->all() : (array)$list;
         $mchIds = array_values(array_unique(array_filter(array_map(
             fn ($item) => ($item['pay_status'] ?? '') === MemberOrder::PAY_STATUS_PAID
                 && (string)($item['mch_id'] ?? '') !== '0'
                 ? (string)($item['mch_id'] ?? '')
                 : '',
-            $rows
+            $list
         ))));
         if ($mchIds === []) {
             return collect();
