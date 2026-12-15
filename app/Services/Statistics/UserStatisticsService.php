@@ -3,6 +3,7 @@
 namespace App\Services\Statistics;
 
 use App\Models\SystemApp;
+use App\Models\UmengDailyStat;
 use App\Models\UmengUserUuid;
 use App\Models\User;
 use App\Models\UserAccessLog;
@@ -636,15 +637,10 @@ class UserStatisticsService extends Service
 
     private function umengStatsQuery(Carbon $start, Carbon $end, int $appId, ?string $marketChannel)
     {
-        $query = DB::table('umeng_daily_stats')
-            ->whereBetween('stat_date', [$start->toDateString(), $end->toDateString()])
-            ->when($appId > 0, fn ($query) => $query->where('app_id', $appId));
-
-        return match ($marketChannel) {
-            null => $query->where('market_channel', '<>', ''),
-            '' => $query->where('market_channel', ''),
-            default => $query->whereIn('market_channel', SystemApp::marketChannelAliases($marketChannel)),
-        };
+        return UmengDailyStat::query()
+            ->forReport($start, $end, $marketChannel)
+            ->when($appId > 0, fn ($query) => $query->where('app_id', $appId))
+            ->toBase();
     }
 
     private function statDateKey($date): string

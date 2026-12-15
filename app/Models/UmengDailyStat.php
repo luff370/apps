@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
 
 /**
  * 友盟 OpenAPI 拉回的日统计。
@@ -45,4 +46,15 @@ class UmengDailyStat extends BaseModel
         'total_users' => 'int',
         'synced_at' => 'datetime',
     ];
+
+    public function scopeForReport(Builder $query, Carbon $start, Carbon $end, ?string $marketChannel): Builder
+    {
+        $query->whereBetween('stat_date', [$start->toDateString(), $end->toDateString()]);
+
+        return match ($marketChannel) {
+            null => $query->where('market_channel', '<>', ''),
+            '' => $query->where('market_channel', ''),
+            default => $query->whereIn('market_channel', SystemApp::marketChannelAliases($marketChannel)),
+        };
+    }
 }

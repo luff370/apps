@@ -8,6 +8,7 @@ use App\Models\MemberOrder;
 use App\Models\SubscriptionOrder;
 use App\Models\SystemApp;
 use App\Models\SystemPayment;
+use App\Models\UmengDailyStat;
 use App\Models\User;
 use App\Models\UserAccessLog;
 use App\Models\UserStatistic;
@@ -63,6 +64,7 @@ class OperationStatisticsService
         $activeUsers = $this->activeUsers($start, $end, $rechargeFilter);
         $registeredUsers = $this->newUsers($start, $end, $rechargeFilter);
         $newUsers = $this->newUuidUsers($start, $end, $rechargeFilter);
+        $umengUsers = $this->rechargeUmengUsers($start, $end, $rechargeFilter);
         $newRechargeUsers = $this->newRechargeUsers($start, $end, $rechargeFilter);
 
         $orderUsers = (clone $orderQuery)->distinct('user_id')->count('user_id');
@@ -84,6 +86,8 @@ class OperationStatisticsService
             'new_users' => $newUsers,
             'new_recharge_users' => $newRechargeUsers,
             'active_users' => $activeUsers,
+            'umeng_new_users' => $umengUsers?->new_users,
+            'umeng_active_users' => $umengUsers?->active_users,
             'active_index' => $this->rate($activeUsers, max($registeredUsers, 1), false),
             'order_users' => $orderUsers,
             'order_count' => $orderCount,
@@ -908,6 +912,20 @@ class OperationStatisticsService
                 fn (Builder $query) => $query->whereIn('market_channel', SystemApp::marketChannelAliases($marketChannel)),
                 fn (Builder $query) => $query->where('market_channel', '')
             );
+    }
+
+    private function rechargeUmengUsers(Carbon $start, Carbon $end, array $filter): ?UmengDailyStat
+    {
+        // 友盟日统计只包含应用和渠道维度。
+        if ($filter['version'] !== '') {
+            return null;
+        }
+
+        return UmengDailyStat::query()
+            ->forReport($start, $end, $filter['market_channel'])
+            ->tap(fn (Builder $query) => $this->applyAppFilter($query, $filter))
+            ->selectRaw('SUM(new_users) as new_users, SUM(active_users) as active_users')
+            ->first();
     }
 
     private function normalizeUserFilter(int|array $filter): array
