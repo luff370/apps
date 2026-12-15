@@ -5,6 +5,7 @@ namespace App\Services\App;
 use App\Services\Service;
 use App\Models\AppPayment;
 use App\Models\SystemApp;
+use App\Models\SystemPayment;
 use App\Dao\App\PaymentDao;
 use App\Exceptions\AdminException;
 use Illuminate\Support\Facades\DB;
@@ -70,6 +71,38 @@ class PaymentService extends Service
             $payment->virtual_config = $settings;
             $payment->save();
         }, 3);
+    }
+
+    public function copyVirtual(AppPayment $source, int $targetAppId): void
+    {
+        if (!$source->mch_id || !SystemPayment::query()->where([
+            'type' => AppPayment::PayChannelWechat,
+            'mch_id' => $source->mch_id,
+            'is_enable' => true,
+        ])->exists()) {
+            throw new AdminException('来源配置关联的支付通道未启用');
+        }
+
+        $settings = $source->virtual_config ?? [];
+        if (empty($settings['offer_id'])) {
+            throw new AdminException('来源配置未填写 OfferID');
+        }
+
+        $data = [
+            'id' => 0,
+            'app_id' => $targetAppId,
+            'pay_channel' => AppPayment::PayChannelWechat,
+            'pay_type' => AppPayment::PayTypeMiniVirtual,
+            'status' => false,
+        ] + $source->only(['pay_app_id', 'mch_id', 'support_version', 'sort', 'remark']);
+
+        $this->saveVirtual($data, [
+            'virtual_offer_id' => $settings['offer_id'],
+            'virtual_app_secret' => $settings['app_secret'] ?? null,
+            'virtual_app_key' => $settings['app_key'] ?? null,
+            'virtual_push_token' => $settings['push_token'] ?? null,
+            'virtual_push_aes_key' => $settings['push_aes_key'] ?? null,
+        ]);
     }
 
     public function tidyListData($list)

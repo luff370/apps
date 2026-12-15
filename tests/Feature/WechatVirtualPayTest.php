@@ -253,6 +253,50 @@ class WechatVirtualPayTest extends TestCase
 
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]
+    public function test_admin_copies_virtual_payment_credentials_without_overwriting_or_exposing_them(): void
+    {
+        $this->migrateVirtualPayments();
+        $this->withoutMiddleware([AdminAuthMiddleware::class, AdminLogMiddleware::class]);
+        Schema::create('system_apps', fn (Blueprint $table) => $table->id());
+        DB::table('system_apps')->insert([['id' => 501], ['id' => 502], ['id' => 503]]);
+        $this->createSystemPaymentsTable();
+        DB::table('system_payments')->insert(['mch_id' => '310000001', 'type' => 'wechat', 'is_enable' => true]);
+        $source = $this->createVirtualPaymentChannel(['support_version' => '2.6.6', 'sort' => 4, 'remark' => '原配置']);
+        $existing = $this->createVirtualPaymentChannel([
+            'app_id' => 503, 'pay_app_id' => 'wxfedcba9876543210', 'status' => false,
+        ])->refresh();
+        $copyUrl = '/admin/app/payment/' . $source->id . '/copy';
+
+        $this->postJson($copyUrl)->assertJsonPath('msg', '请选择目标应用');
+        $this->postJson($copyUrl, ['target_app_id' => 504])->assertJsonPath('msg', '请选择有效的所属应用');
+        $this->postJson($copyUrl, ['target_app_id' => 503])
+            ->assertJsonPath('msg', '该应用已配置小程序虚拟支付，请编辑现有配置');
+        $this->assertSame($existing->getRawOriginal(), $existing->fresh()->getRawOriginal());
+
+        $this->postJson($copyUrl, ['target_app_id' => 502])
+            ->assertExactJson(['status' => 200, 'msg' => '复制成功，新配置默认停用', 'data' => null]);
+        $copied = AppPayment::query()->wechatVirtual()->where('app_id', 502)->sole();
+        $copiedFields = ['pay_app_id', 'mch_id', 'support_version', 'sort', 'remark', 'notify_url'];
+        $this->assertSame($source->fresh()->only($copiedFields), $copied->only($copiedFields));
+        $this->assertFalse((bool) $copied->status);
+        $this->assertEquals($source->virtual_config, $copied->virtual_config);
+        $this->assertNotSame($source->getRawOriginal('virtual_config'), $copied->getRawOriginal('virtual_config'));
+        $this->getJson('/admin/app/payment/' . $copied->id)
+            ->assertJsonPath('data.virtual_offer_id', $source->virtual_config['offer_id'])
+            ->assertJsonMissingPath('data.virtual_config')
+            ->assertJsonMissingPath('data.app_secret')
+            ->assertJsonMissingPath('data.virtual_app_secret')
+            ->assertJsonMissingPath('data.virtual_app_key')
+            ->assertJsonMissingPath('data.virtual_push_token')
+            ->assertJsonMissingPath('data.virtual_push_aes_key');
+
+        $this->postJson($copyUrl, ['target_app_id' => 502])
+            ->assertJsonPath('msg', '该应用已配置小程序虚拟支付，请编辑现有配置');
+        $this->assertSame($copied->getRawOriginal(), $copied->fresh()->getRawOriginal());
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_all_payment_types_use_enabled_merchants_of_the_selected_channel(): void
     {
         $this->withoutMiddleware([AdminAuthMiddleware::class, AdminLogMiddleware::class]);

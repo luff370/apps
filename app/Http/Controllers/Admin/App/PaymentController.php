@@ -192,7 +192,13 @@ class PaymentController extends Controller
             return $this->fail(100100);
         }
         if ($info->pay_type === AppPayment::PayTypeMiniVirtual) {
-            return $this->fail('请在目标应用新增小程序虚拟支付配置');
+            $input = request()->validate(
+                ['target_app_id' => 'required|integer|min:1'],
+                ['target_app_id.required' => '请选择目标应用']
+            );
+            $this->service->copyVirtual($info, (int) $input['target_app_id']);
+
+            return $this->success('复制成功，新配置默认停用');
         }
 
         AppPayment::query()->create(
