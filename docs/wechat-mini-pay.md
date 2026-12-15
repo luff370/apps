@@ -145,7 +145,7 @@ App 从小程序返回后调用。不需要登录态。
 
 ### 部署
 
-1. 部署本版后端和管理后台，执行 `php artisan migrate --force`。虚拟支付迁移为支付配置和会员商品增加所需字段，并创建 `wechat_virtual_orders` 保存签名和查单所需的信息。会员订单、实付金额和到账状态都在原 `member_orders`。
+1. 部署本版后端和管理后台，执行 `php artisan migrate --force`。虚拟支付迁移为支付配置和会员商品增加所需字段，并创建 `wechat_virtual_orders` 保存签名和查单所需的信息。升级时也会扩容旧库的 `member_orders.pay_source`，使其可以保存 `mini_virtual`。会员订单、实付金额和到账状态都在原 `member_orders`。
 2. 确认 Laravel 的 `schedule:run` 每分钟运行。用 `php artisan schedule:list` 确认已注册 `wechat-virtual-pay:reconcile`，该任务用来补查未收到通知的订单。
 3. 在微信公众平台的「开发管理 → 开发设置 → 服务器域名」把实际后端 HTTPS 域名加入小程序的 request 合法域名。上传含 `pages/pay/index` 的小程序构建，将该构建设为体验版，并给真机测试账号添加体验权限。
 
@@ -193,12 +193,14 @@ App 从小程序返回后调用。不需要登录态。
 | 获取可用支付通道 | `/api/payment/channels` | `{}` | 在 `data[]` 查找 `pay_channel: "wechat"`、`pay_type: "mini_virtual"`。该项与其他方式一起按通道启用状态和支持版本返回。 |
 | 获取会员产品 | `/api/member/list` | `{}` | 从 `data[]` 取 `id`、`name`、`price`（元）、`validity` 和 `validity_type`。虚拟支付入口使用已配置 `wechat_virtual_product_id` 的单次购买档位。 |
 | 创建会员订单 | `/api/member/order` | `{"product_id":101,"pay_type":"mini_virtual","request_id":"550e8400-e29b-41d4-a716-446655440000"}` | 保存 `data.order_no`。响应也有一小时有效的 `data.payment_token`。 |
-| 获取小程序链接 | `/api/payment/mini/url-link` | `{"order_no":"V0123456789abcdef012","env_version":"trial"}` | 直接打开 `data.url_link`。后端把订单号和支付凭证放进目标页面参数。 |
-| App 查询到账 | `/api/payment/order/status` | `{"order_no":"V0123456789abcdef012"}` | `data.pay_status` 为 `paid` 后刷新会员信息。未支付为 `unpaid`，关闭为 `closed`。 |
+| 获取小程序链接 | `/api/payment/mini/url-link` | `{"order_no":"58741203960482713596","env_version":"trial"}` | 直接打开 `data.url_link`。后端把订单号和支付凭证放进目标页面参数。 |
+| App 查询到账 | `/api/payment/order/status` | `{"order_no":"58741203960482713596"}` | `data.pay_status` 为 `paid` 后刷新会员信息。未支付为 `unpaid`，关闭为 `closed`。 |
 
 `product_id` 取当前列表选中项的 `id`。后端从该商品读取微信道具 ID、价格和会员时长。`request_id` 可选，建议每次用户发起购买时生成一个 UUID，同一笔请求超时重试时复用它。
 
 客户端按 `pay_channel` 和 `pay_type` 一起识别支付方式。`wechat + mini_virtual` 在 `/api/member/order` 下单后走虚拟支付流程，`wechat + mini` 对应普通小程序支付。虚拟支付通道返回小程序 AppID（`pay_app_id`）和支付页路径（`mini_path`）。打开小程序时用 `/api/payment/mini/url-link` 返回的完整链接。
+
+新虚拟订单使用 20 位数字订单号，已有的 `V` 开头订单号仍可使用。客户端将 `order_no` 作为字符串原样传递。
 
 `env_version` 在生成链接时传，省略时为 `release`，联调用 `trial`（体验版），也可传 `develop`（开发版）。版本选择在微信外打开链接时生效。后台新增的虚拟支付通道使用现网签名（`env=0`）。用体验版付款会真实扣款。支付凭证过期后，由登录用户为原未支付订单重新获取链接。
 

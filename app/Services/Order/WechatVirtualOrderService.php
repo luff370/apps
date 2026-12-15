@@ -14,8 +14,6 @@ use Illuminate\Support\Facades\DB;
 
 class WechatVirtualOrderService
 {
-    private const ORDER_NUMBER_LENGTH = 20;
-
     public function __construct(
         private WechatVirtualPay $wechat,
         private MemberOrderService $memberOrders,
@@ -44,7 +42,7 @@ class WechatVirtualOrderService
             throw new ApiException('会员商品有效期配置错误');
         }
 
-        $orderNo = 'V' . substr(bin2hex(random_bytes(10)), 0, self::ORDER_NUMBER_LENGTH - 1);
+        $orderNo = sprintf('%d%010d', random_int(1_000_000_000, 9_999_999_999), random_int(0, 9_999_999_999));
         $attributes = $this->memberOrders->orderAttributes($product, $userId, $orderNo) + [
             'pay_type' => Payment::PAY_CHANNEL_WX,
             'pay_source' => MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL,

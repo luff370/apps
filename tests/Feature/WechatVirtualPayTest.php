@@ -20,6 +20,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 class WechatVirtualPayTest extends TestCase
@@ -302,7 +303,9 @@ class WechatVirtualPayTest extends TestCase
         });
     }
 
-    public function test_member_fulfillment_requires_a_valid_push_for_the_signed_order(): void
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_member_fulfillment_requires_a_valid_push_for_the_signed_order(bool $useLegacyOrderNumber): void
     {
         $this->migrateVirtualPayments();
         $this->createVirtualPaymentChannel();
@@ -316,6 +319,13 @@ class WechatVirtualPayTest extends TestCase
         ]);
         $requestId = (string) Str::uuid();
         $order = $this->order(10, $requestId);
+        $this->assertMatchesRegularExpression('/^[1-9][0-9]{19}$/D', $order['order_no']);
+        if ($useLegacyOrderNumber) {
+            $legacyOrderNo = 'V0123456789abcdef012';
+            MemberOrder::query()->where('order_no', $order['order_no'])->update(['order_no' => $legacyOrderNo]);
+            $order = $this->order(10, $requestId);
+            $this->assertSame($legacyOrderNo, $order['order_no']);
+        }
         $this->assertSame($order['order_no'], $this->order(10, $requestId)['order_no']);
 
         $this->postJson('/api/payment/mini/url-link', ['order_no' => $order['order_no'], 'env_version' => 'trial'], $this->appHeaders)
@@ -383,6 +393,8 @@ class WechatVirtualPayTest extends TestCase
         $this->assertSame($member->overdue_time, $member->refresh()->overdue_time);
 
         $this->postJson(self::ROOT . 'status', $this->credentials($order))->assertJsonPath('data.status', 'paid');
+        $this->postJson('/api/payment/order/status', ['order_no' => $order['order_no']], $this->appHeaders)
+            ->assertJsonPath('data.pay_status', 'paid');
         $other = ['Token' => Token::generate(['user_id' => 8])] + $this->appHeaders;
         $this->postJson(self::ROOT . 'order-status', ['order_no' => $order['order_no']], $other)->assertJsonPath('status', 400);
         $this->assertDatabaseCount('wechat_virtual_orders', 1);
