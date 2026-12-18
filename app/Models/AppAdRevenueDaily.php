@@ -79,6 +79,7 @@ class AppAdRevenueDaily extends BaseModel
         return [
             'topon' => 'TopOn',
             'pangolin' => '穿山甲',
+            'gromore' => 'GroMore',
             'youlianghui' => '优量汇',
             'tencent' => '优量汇',
             'kuaishou' => '快手广告',

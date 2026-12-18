@@ -80,6 +80,7 @@ class AppAdvertisement extends Model
         return [
             'topon' => 'topon',
             'pangolin' => '穿山甲',
+            'gromore' => 'GroMore',
             'youlianghui' => '优量汇',
             'admob' => 'Admob',
             'meta' => 'Meta',
