@@ -392,6 +392,8 @@ class AppsService extends Service
                 'topon_app_key',
                 'pangolin_app_id',
                 'pangolin_app_key',
+                'gromore_app_id',
+                'gromore_app_key',
                 'youlianghui_app_id',
                 'youlianghui_app_key',
                 'allowlist_switch',
