@@ -83,6 +83,15 @@ class AppsController extends Controller
             return $this->fail('请选择应用所属公司主体');
         }
 
+        $groMore = request()->validate([
+            'gromore_app_id' => 'nullable|string|max:255',
+            'gromore_app_key' => 'nullable|string|max:255',
+        ], [], [
+            'gromore_app_id' => 'GroMore 应用 ID',
+            'gromore_app_key' => 'GroMore appKey',
+        ]);
+        $data += array_map(fn ($value) => $value ?? '', $groMore);
+
         if (request()->has('beian_hao')) {
             $beianHao = request()->input('beian_hao') ?? '';
             if (!is_string($beianHao)) {
