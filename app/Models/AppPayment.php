@@ -134,31 +134,27 @@ class AppPayment extends Model
         return trim($version);
     }
 
-    public static function forOrder(MemberOrder $order, string $channel, string $type, ?string $platform, ?string $version = null): ?self
+    // 列表与下单共用同一组通道。按平台优先级、排序和版本选出每种支付方式的首条可用配置。
+    public static function available(int $appId, ?string $platform, ?string $version): \Illuminate\Support\Collection
     {
-        $query = self::query()->where('app_id', $order->app_id)
-            ->where('pay_channel', $channel)->where('pay_type', $type)->where('status', true);
-
-        // 小程序预下单不携带原客户端请求头，沿用拉起时已选定的商户。
-        if (!$platform && $type === self::PayTypeMini && $order->mch_id
-            && $order->pay_type === $channel && $order->pay_source === $type) {
-            $query->where('mch_id', $order->mch_id);
-        } else {
-            $query->forPlatform($platform);
-        }
-        $rows = $query->get();
-        // 旧应用只有通用配置，沿用原来的首条规则。小程序仍按排序取配置。
-        if (!$rows->contains(fn (self $row) => $row->platformSpecific()) && $type !== self::PayTypeMini) {
-            return $rows->first();
-        }
-        return $rows->sortBy([['sort', 'desc'], ['id', 'desc']])
-            ->sortByDesc(fn (self $row) => $row->platformSpecific())
-            ->first(fn (self $row) => !$platform || self::visibleForVersion($row->support_version, $version ?? $order->version));
+        return self::query()->where('app_id', $appId)->where('status', true)
+            ->forPlatform($platform)->orderByDesc('sort')->orderByDesc('id')->get()
+            ->filter(fn (self $row) => self::visibleForVersion($row->support_version, $version))
+            ->unique(fn (self $row) => [$row->pay_channel, $row->pay_type]);
     }
 
-    public function platformSpecific(): bool
+    // 小程序预下单没有原客户端请求头，只复用微信小程序已选的商户。
+    public static function miniPrepayChannel(MemberOrder $order): ?self
     {
-        return ($this->platform ?? 'all') !== 'all';
+        $query = self::query()->where('app_id', $order->app_id)->where('status', true)
+            ->where('pay_channel', self::PayChannelWechat)->where('pay_type', self::PayTypeMini);
+        if ($order->mch_id && $order->pay_type === self::PayChannelWechat && $order->pay_source === self::PayTypeMini) {
+            $query->where('mch_id', $order->mch_id);
+        } else {
+            $query->forPlatform(null);
+        }
+
+        return $query->orderByDesc('sort')->orderByDesc('id')->first();
     }
 
     public function scopeWechatVirtual(Builder $query): Builder

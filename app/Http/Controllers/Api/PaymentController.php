@@ -40,40 +40,11 @@ class PaymentController extends Controller
      */
     public function availableChannels(): \Illuminate\Http\JsonResponse
     {
-        $appId = $this->getAppId();
-
-        $payments = AppPayment::query()
-            ->where('app_id', $appId)
-            ->forPlatform($this->getPlatform())
-            ->where('status', true)
-            ->orderBy('sort', 'desc')
-            ->orderBy('id', 'desc')
-            ->get([
-                'id',
-                'pay_channel',
-                'pay_type',
-                'pay_app_id',
-                'mini_original_id',
-                'mch_id',
-                'support_version',
-            ]);
-
+        $payments = AppPayment::available($this->getAppId(), $this->getPlatform(), $this->getAppVersion());
         $channelsMap = AppPayment::payChannelMap();
         $typesMap = AppPayment::payTypeMap();
-        $clientVersion = $this->getAppVersion();
-
-        $seen = [];
         $list = [];
         foreach ($payments as $payment) {
-            $key = $payment->pay_channel . '_' . $payment->pay_type;
-            if (!AppPayment::visibleForVersion($payment->support_version, $clientVersion)) {
-                continue;
-            }
-            if (isset($seen[$key])) {
-                continue;
-            }
-            $seen[$key] = true;
-
             $item = [
                 'pay_channel' => $payment->pay_channel,
                 'pay_channel_name' => $channelsMap[$payment->pay_channel] ?? '',
@@ -135,7 +106,8 @@ class PaymentController extends Controller
                 if ($payType === Payment::PAY_TYPE_CONTACT) {
                     return $this->payByWechatContact($order);
                 }
-                $channel = AppPayment::forOrder($order, $payChannel, $payType, $this->getPlatform(), $this->getAppVersion());
+                $channel = AppPayment::available($order->app_id, $this->getPlatform(), $this->getAppVersion())
+                    ->where('pay_channel', $payChannel)->firstWhere('pay_type', $payType);
                 if (!$channel?->payment) {
                     throw new ApiException('未开通的支付渠道');
                 }
@@ -323,7 +295,11 @@ class PaymentController extends Controller
 
     private function miniPaymentChannel(MemberOrder $order): AppPayment
     {
-        $paymentInfo = AppPayment::forOrder($order, Payment::PAY_CHANNEL_WX, Payment::PAY_TYPE_MINI, $this->getPlatform(), $this->getAppVersion());
+        $platform = $this->getPlatform();
+        $paymentInfo = $platform
+            ? AppPayment::available($order->app_id, $platform, $this->getAppVersion())
+                ->where('pay_channel', Payment::PAY_CHANNEL_WX)->firstWhere('pay_type', Payment::PAY_TYPE_MINI)
+            : AppPayment::miniPrepayChannel($order);
         if (empty($paymentInfo) || empty($paymentInfo->payment)) {
             Log::warning('微信小程序支付未找到通道', [
                 'order_no' => $order->order_no,

@@ -581,9 +581,9 @@ class WechatVirtualPayTest extends TestCase
             ]);
         }
         $order = MemberOrder::firstOrFail();
-        $this->assertSame('123', AppPayment::forOrder($order, $channel, $type, $platform)->mch_id);
-        $this->assertSame('789', AppPayment::forOrder($order, $channel, $type, $platform, '3.0')->mch_id);
-        $this->assertSame('888', AppPayment::forOrder($order, $channel, $type, $platform, '0.9')->mch_id);
+        $this->assertSame('123', AppPayment::available($app, $platform, $order->version)->sole()->mch_id);
+        $this->assertSame('789', AppPayment::available($app, $platform, '3.0')->sole()->mch_id);
+        $this->assertSame('888', AppPayment::available($app, $platform, '0.9')->sole()->mch_id);
         $service = app(PaymentService::class);
         $config = ['business_app_id' => $app, 'platform' => $other, 'pay_channel' => $channel, 'pay_type' => $type, 'mch_id' => '123'];
         foreach ([['business_app_id' => 501], ['mch_id' => ''], ['amount' => 5.99], ['amount' => 0]] as $change) {
@@ -712,6 +712,9 @@ class WechatVirtualPayTest extends TestCase
             $this->assertDatabaseHas('member_orders', ['pay_type' => null]);
             DB::table('app_payments')->where('mch_id', '123')->update(['status' => true]);
         }
+        $this->postJson('/api/payment/channels', [], $this->appHeaders)
+            ->assertJsonCount(1, 'data')->assertJsonPath('data.0.pay_app_id', 'client123')
+            ->assertJsonMissingPath('data.0.app_secret');
         $this->postJson('/api/payment/order', $params, $this->appHeaders)->assertJsonPath('data.pay_string', 'signed');
         $this->assertDatabaseHas('member_orders', ['mch_id' => '123', 'pay_source' => 'app']);
         app(PaymentService::class)->paySuccessful('request', 'txn', 6, [
@@ -777,11 +780,11 @@ class WechatVirtualPayTest extends TestCase
             ]);
         }
         $order = new MemberOrder(['app_id' => 501, 'mch_id' => '789', 'pay_type' => 'alipay', 'pay_source' => 'app']);
-        $this->assertSame('456', AppPayment::forOrder($order, 'wechat', 'mini', null)->mch_id);
+        $this->assertSame('456', AppPayment::miniPrepayChannel($order)->mch_id);
         $order->pay_type = 'wechat';
         $order->pay_source = 'mini';
         $order->mch_id = '123';
-        $this->assertSame('123', AppPayment::forOrder($order, 'wechat', 'mini', null)->mch_id);
+        $this->assertSame('123', AppPayment::miniPrepayChannel($order)->mch_id);
     }
 
     public function test_wechat_contacts_rotate_independently_of_payment_channels(): void
