@@ -4,13 +4,20 @@
 
 **每段单独执行并检查结果。** 所有写命令失败立即停，保持入口关闭，先查批次。禁止把全文拼成脚本运行。以下为 Linux、Bash、MySQL 客户端、独立发布目录和软链接的示例。实际用发布平台时用其等价的切换和回退功能。数据库命令只在一个管理节点运行。代码、维护模式、缓存和进程操作覆盖所有节点。
 
+## 放行前先看这四项
+
+1. **旧内容归属**。合并只移动已登记的业务表，未移动 article 和 content_category。旧鸿蒙的内容列表会按主 ID 查询。本机 10072 的合集 425、426 均引用 10025 的分类 70，本机未找到对应课时。不能据此认定线上无用。按第 3 节核对生产清单。如需保留展示，先完成内容归属和回滚方案，暂停本次切换，不要直接更新其他应用的分类。
+2. **其他应用平台完整性**。全新迁移会回填所有未删除应用。已执行过回填的库若又导入旧表，必须先核对默认平台差异，再重建包名映射。缺行会影响仅传包名、账号注销、友盟统计等路径。第 4 节的覆盖查询和预览均须为零。
+3. **全局登录和支付变化**。令牌丢失后不能再凭 UUID 自动恢复，旧客户端可能需要重新登录。登录校验会核对应用和用户状态。通用支付也按版本和排序选商户，回调检查业务归属和实付金额。不要清空共享缓存。抽测一个非合并应用的有效令牌、过期令牌、游客恢复及普通支付。
+4. **安全回退版本**。合并前仓库基线存在固定调试口令和按 UUID 恢复会话的逻辑。本版已移除。不要直接将该基线作为回退版本。提前准备保留登录修复的上一版并在隔离库验收。旧构建未通过安全检查时，数据恢复后先保留新后端和维护状态，核实批次已失效，再决定放流。
+
 ## 本版支付规则与上线条件
 
 沿用原发布顺序和三份迁移，无需补写历史订单平台。member_orders.platform 和 source_app_id 用作来源记录。实际发起支付时，用当前客户端平台、渠道和版本选择配置。回调按原配置 ID 验签，核对第三方应用身份、业务应用、商户、订单号、金额和流水，不依赖下单平台或客户端请求头。
 
 - 尚未发起支付的普通会员订单可跨端支付。付款时不再查询另一端的商品价格和权益，按原订单金额扣款和原订单权益发放。待支付订单可换可用渠道和商户。更新仅匹配订单 ID 和待支付状态。并发请求可能覆盖上一次选择的商户，最终以首次合法成功通知入账的商户和流水为准。系统未自动查单或关闭上一笔，客户端取消或超时不代表交易失败。虚拟支付仍走原专用流程。
 - 停写前提前关闭新支付入口，留出时间处理在途交易。旧订单的商户可能是 0 或空，不能据此断定没有发起过支付。按订单号和原商户核对未结交易，确认已成功的先入账，未结的等待、查单或由商户关闭。存在未解决的在途订单时不得开放跨端支付。避免两个商户分别收款。
-- 普通应用保留原通用渠道选择。支付宝验签成功后，通知 app_id 缺失或与配置不符仅记录错误日志「支付宝通知应用不匹配」，继续校验业务应用、商户和订单金额。上线后按 payment_id 与 order_no 逐笔核对该日志，避免同一商户下的不同应用错账。微信验签解密后，appid 或 mchid 不符同样只记录「微信通知商户或应用不匹配」。订单记录的是回调配置对应的商户号，须与商户账单核对。核实 pay_app_id、商户号、通知路径及订单应付金额正确，尤其是同商户多应用、历史停用配置和延迟通知。不要删除或复用原支付配置 ID。
+- 普通应用的支付列表和下单共用筛选规则，检查同一渠道下多条配置的版本及排序。微信联系人由独立联系人表分配。支付宝验签成功后，通知 app_id 缺失或与配置不符仅记录错误日志「支付宝通知应用不匹配」，继续校验业务应用、商户和订单金额。上线后按 payment_id 与 order_no 逐笔核对该日志，避免同一商户下的不同应用错账。微信验签解密后，appid 或 mchid 不符同样只记录「微信通知商户或应用不匹配」。订单记录的是回调配置对应的商户号，须与商户账单核对。核实 pay_app_id、商户号、通知路径及订单应付金额正确，尤其是同商户多应用、历史停用配置和延迟通知。不要删除或复用原支付配置 ID。
 
 ## 1. 窗口前准备
 
@@ -47,6 +54,8 @@ df -h "$B"
 在构建机使用两个已审核提交，以下四个变量由发布系统提供。若部署已有构建产物，可跳过克隆和构建。构建产物须让服务用户可读。
 
 ```bash
+# 以下变量均需在执行前由发布系统提供。必须包含已核验的工作区改动。
+: "${BACKEND_REPO:?}" "${BACKEND_SHA:?}" "${ADMIN_REPO:?}" "${ADMIN_SHA:?}"
 git clone "$BACKEND_REPO" "$NEW"
 git -C "$NEW" checkout --detach "$BACKEND_SHA"
 git clone "$ADMIN_REPO" "$ROOT/admin-src-$REL"
@@ -55,7 +64,8 @@ git -C "$ROOT/admin-src-$REL" checkout --detach "$ADMIN_SHA"
   umask 022
   cd "$ROOT/admin-src-$REL"
   yarn install --frozen-lockfile
-  yarn build
+  # 本次本机使用 Node 18 和 Yarn 1 验证。旧版构建工具在 Node 18 下使用兼容参数。
+  NODE_OPTIONS=--openssl-legacy-provider yarn build
   test -s dist/index.html
   mkdir "$WEB"
   cp -a dist/. "$WEB/"
@@ -136,6 +146,22 @@ sql < "$B/orders.sql" > "$B/orders.before"
 sql < "$B/state.sql" | tee "$B/state.before"
 ```
 
+停写前可提前在生产只读副本执行以下核查，停写后在主库重查。第一项核对旧 ID 的内容和分类归属，第二项核对跨应用同包名，第三项核对支付配置是否可能选到不同商户。重复包名应保持原有效映射，涉及本次四个 ID 的冲突先解决。额外检查两对应用是否新增了小程序虚拟支付，若有则暂停并核对专用支付流程，不能直接套用普通支付迁移结论。
+
+```bash
+sql -e "SELECT a.id,a.app_id,a.type,a.status,a.cate_id,c.app_id category_app,
+ (SELECT COUNT(*) FROM article_course l WHERE l.nid=a.id) lessons
+ FROM article a LEFT JOIN content_category c ON c.id=a.cate_id WHERE a.app_id IN (10072,10074);
+ SELECT id,app_id,pid FROM content_category WHERE app_id IN (10072,10074);
+ SELECT package_name,GROUP_CONCAT(id ORDER BY id) owners FROM system_apps
+ WHERE is_del=0 AND package_name<>'' GROUP BY package_name HAVING COUNT(*)>1;
+ SELECT app_id,pay_channel,pay_type,COUNT(*) n FROM app_payments WHERE status=1
+ GROUP BY app_id,pay_channel,pay_type HAVING COUNT(*)>1;
+ SELECT id,app_id,status FROM app_payments WHERE pay_type='mini_virtual' AND app_id IN (10027,10056,10072,10074);" | tee "$B/exceptions.txt"
+sql -N -e "SELECT BINARY TRIM(package_name),MAX(CASE id WHEN 10072 THEN 10027 WHEN 10074 THEN 10056 ELSE id END)
+ FROM system_apps WHERE is_del=0 AND TRIM(package_name)<>'' GROUP BY BINARY TRIM(package_name) ORDER BY 1" > "$B/package.expected"
+```
+
 ## 4. 仅迁移本次三个文件
 
 继续保持停写，在新后端目录单节点执行。首个迁移自动复制所有未删除应用的默认平台，含 10001，原应用记录不变。第二个创建批次、用户映射、变更日志，添加支付平台和订单来源 ID。第三个新增可空订单平台。MySQL DDL 可能已部分提交，报错先查实际结构和 migrations 表，尤其第三个文件不能重复加列。
@@ -159,6 +185,15 @@ SELECT id,source_app_id,target_app_id,state FROM app_merge_batches ORDER BY id D
 ```bash
 php artisan app:sync-platforms --apply
 php artisan app:sync-platforms
+```
+
+无论是否执行过 --apply，都要再次确认默认配置完整。缺失、包名不一致或同步预览仍有差异时不要合并。若生产已维护其他额外平台，须逐项纳入包名基线，不得直接覆盖。
+
+```bash
+php artisan app:sync-platforms
+sql -e "SELECT a.id,a.platform,a.package_name,p.package_name platform_package
+ FROM system_apps a LEFT JOIN system_app_platforms p ON p.app_id=a.id AND p.platform=a.platform
+ WHERE a.is_del=0 AND (p.id IS NULL OR NOT (BINARY p.package_name <=> BINARY a.package_name));"
 ```
 
 ## 4.1 支付核查
@@ -239,6 +274,10 @@ php artisan tinker --execute='foreach ([10027,10072,10056,10074] as $id) { \App\
 ## 7. 停写验收、切换前后台
 
 ```bash
+sql -N -e "SELECT BINARY TRIM(p.package_name),MAX(p.app_id) FROM system_app_platforms p
+ JOIN system_apps a ON a.id=p.app_id WHERE a.is_del=0 AND TRIM(p.package_name)<>''
+ GROUP BY BINARY TRIM(p.package_name) ORDER BY 1" > "$B/package.actual"
+diff -u "$B/package.expected" "$B/package.actual"
 sql < "$B/orders.sql" > "$B/orders.after"
 diff -u "$B/orders.before" "$B/orders.after"
 sql < "$B/state.sql" | tee "$B/state.after"
@@ -354,11 +393,13 @@ php artisan app:rebuild-package-map
 
 **C. 有新增数据、校验不符、密钥缺失或恢复失败。** 停止自动恢复，保留兼容旧 ID 的新后端，优先修复问题再放量。禁止只回旧后端、强改摘要或状态、覆盖线上全库。把第 3 节备份恢复至独立实例，在另一副本保留故障现场。利用批次用户映射、订单来源、商户流水和 binlog 逐笔核对增量账号、密码、档案、付款、退款、会员及订阅。对无法确定来源的共享数据人工确认。只有在隔离库完成修复演练和全量对账后才能切换，不能用一条通用 SQL 无损拆分。
 
-**D. 切回前后台。** 仅在 A 或 B 的条件已满足后执行。各节点使用记录的原路径，恢复原版本的配置和包名文件，不能让旧代码使用新合并映射。旧版若没有重建命令，直接恢复旧版原文件。先保持网关关闭。
+**D. 切回前后台。** 仅在 A 或 B 的条件已满足且旧版本已经通过登录安全检查后执行。若原路径包含调试登录逻辑，将 OLD 指向预先验收过的安全回退构建，禁止直接切回该路径。各节点使用记录的原路径，恢复原版本的配置和包名文件，不能让旧代码使用新合并映射。旧版若没有重建命令，直接恢复旧版原文件。先保持网关关闭。
 
 ```bash
 OLD=$(sed -n '1p' "$B/previous.txt")
 OLDWEB=$(sed -n '2p' "$B/previous.txt")
+# SAFE_BACKEND 必须指向预先验证过的安全回退版本。
+OLD=${SAFE_BACKEND:?请指定已通过安全检查的后端目录}
 switch_release "$OLD" "$ROOT/current"
 switch_release "$OLDWEB" "$ROOT/admin-current"
 cd "$ROOT/current"
@@ -373,4 +414,3 @@ sudo supervisorctl status
 ```
 
 按原清单恢复其他进程、调度和前端缓存。先受控检查四个独立 ID 的登录、档案、会员、混淆、支付渠道和通知，确认积压流水对账后再开放。后续再次发布必须重新备份、核对默认平台并导出新清单。
-

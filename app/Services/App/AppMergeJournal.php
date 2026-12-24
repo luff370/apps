@@ -12,6 +12,7 @@ class AppMergeJournal
     {
     }
 
+    /** 仅保存本次修改字段的原值，并记录更新后的整行摘要。 */
     public function change(string $table, object $row, array $values): void
     {
         $before = array_intersect_key((array) $row, $values);
@@ -27,6 +28,7 @@ class AppMergeJournal
         $this->record($table, $row->id, $before);
     }
 
+    /** 加密保存超额时需移出的安卓档案，供批次回滚时恢复。 */
     public function archiveProfile(object $profile): void
     {
         DB::table('app_merge_changes')->insert([
@@ -39,6 +41,7 @@ class AppMergeJournal
         }
     }
 
+    /** 登记合并期间新增的行，回滚时按记录删除。 */
     public function insert(string $table, array $values): void
     {
         $this->record($table, DB::table($table)->insertGetId($values), null);
@@ -54,6 +57,7 @@ class AppMergeJournal
         return serialize($row);
     }
 
+    /** 将恢复所需的原值加密写入批次日志，避免明文保存密码等敏感字段。 */
     private function record(string $table, int $id, ?array $before): void
     {
         $current = DB::table($table)->find($id);
@@ -64,6 +68,7 @@ class AppMergeJournal
         ]);
     }
 
+    /** 按变更的逆序核对记录。预览只检查，执行时才还原数据。 */
     public function restore(bool $execute): int
     {
         $count = 0;

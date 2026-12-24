@@ -44,6 +44,7 @@ class AppPayment extends Model
         'virtual_config',
     ];
 
+    /** 保留当前平台与通用通道，优先使用平台专属配置。 */
     public function scopeForPlatform(Builder $query, ?string $platform): Builder
     {
         if (!\Illuminate\Support\Facades\Schema::hasColumn('app_payments', 'platform')) {
@@ -134,7 +135,7 @@ class AppPayment extends Model
         return trim($version);
     }
 
-    // 列表与下单共用同一组通道。按平台优先级、排序和版本选出每种支付方式的首条可用配置。
+    /** 列表和下单共用。每种支付渠道和类型只保留当前版本可用的最高优先级配置。 */
     public static function available(int $appId, ?string $platform, ?string $version): \Illuminate\Support\Collection
     {
         return self::query()->where('app_id', $appId)->where('status', true)
@@ -143,7 +144,7 @@ class AppPayment extends Model
             ->unique(fn (self $row) => [$row->pay_channel, $row->pay_type]);
     }
 
-    // 小程序预下单没有原客户端请求头，只复用微信小程序已选的商户。
+    /** 小程序预下单缺少原客户端请求头时，沿用拉起小程序时选定的微信商户。 */
     public static function miniPrepayChannel(MemberOrder $order): ?self
     {
         $query = self::query()->where('app_id', $order->app_id)->where('status', true)

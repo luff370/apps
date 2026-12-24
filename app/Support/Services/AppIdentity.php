@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Schema;
 /** 只有已提交且未回滚的批次可以改变业务身份。 */
 class AppIdentity
 {
+    /** 按主应用或原鸿蒙 ID 查生效中的合并批次。未合并或已回滚时返回 null。 */
     public static function batch(int $id): ?int
     {
         foreach (config('app_legacy.mappings', []) as $source => $map) {
@@ -30,7 +31,7 @@ class AppIdentity
         return null;
     }
 
-    // 仅传包名时，平台表返回的是主应用 ID。按旧包名还原鸿蒙客户端原先使用的协议 ID。
+    /** 按主应用 ID 和包名还原混淆及协议链接使用的旧 ID，例如 10027 的鸿蒙包返回 10072。 */
     public static function protocolId(int $appId, string $package): int
     {
         foreach (config('app_legacy.mappings', []) as $source => $map) {
@@ -41,6 +42,7 @@ class AppIdentity
         return $appId;
     }
 
+    /** 从合并前的 ID 判断客户端平台。无生效映射时返回 null，由请求上下文读取客户端上报值。 */
     public static function platform(int $rawId): ?string
     {
         foreach (config('app_legacy.mappings', []) as $source => $map) {
@@ -51,6 +53,7 @@ class AppIdentity
         return null;
     }
 
+    /** 仅为同名合并后保留的账号返回批次号，供登录校验识别合并前签发的旧令牌。 */
     public static function sessionBatch(int $appId, int $userId): ?int
     {
         $batch = self::batch($appId);

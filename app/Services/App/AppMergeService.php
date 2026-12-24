@@ -26,6 +26,7 @@ class AppMergeService
     {
     }
 
+    /** 在一个事务内合并一对应用。提交后旧客户端才切换到主应用，返回用于回滚的批次号。 */
     public function execute(int $source, int $target, array $review): int
     {
         return DB::transaction(function () use ($source, $target, $review) {
@@ -63,6 +64,7 @@ class AppMergeService
         });
     }
 
+    /** 迁移鸿蒙用户，按核实清单合并同名账号并记录新旧 UID 对应关系。 */
     private function moveUsers(array $plan, AppMergeJournal $journal, int $batch, int $target): void
     {
         $reviews = collect($plan['conflicts'])->keyBy('source');
@@ -96,6 +98,7 @@ class AppMergeService
         }
     }
 
+    /** 按用户映射迁移档案、订单等关联数据，兼容只有用户 ID 的表。 */
     private function moveRelated(array $pairs, AppMergeJournal $journal, int $source, int $target): void
     {
         foreach (self::RELATED as $table => $uid) {
@@ -149,6 +152,7 @@ class AppMergeService
         }
     }
 
+    /** 将鸿蒙包名、支付通道和微信联系人归到主应用，并归档旧应用入口。 */
     private function movePlatform(AppMergeJournal $journal, int $source, int $target): void
     {
         // 旧应用内的「全部」只能覆盖原平台，不能扩大到另一个应用。
@@ -174,6 +178,7 @@ class AppMergeService
         $journal->change('system_apps', DB::table('system_apps')->find($source), ['is_del' => 1]);
     }
 
+    /** 预览或恢复指定批次。合并后存在业务变更时停止，避免覆盖新订单和档案。 */
     public function rollback(int $batch, bool $execute): int
     {
         return DB::transaction(function () use ($batch, $execute) {
@@ -200,6 +205,7 @@ class AppMergeService
         });
     }
 
+    /** 事务提交后刷新两端的应用配置和白名单缓存。 */
     private function invalidate(int $source, int $target): void
     {
         // 缓存刷新失败时数据库已提交。先核对批次状态，再单独刷新缓存，避免重复合并。

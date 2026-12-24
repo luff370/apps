@@ -26,6 +26,7 @@ class SystemAppPlatform extends Model
         return $this->belongsTo(SystemApp::class, 'app_id');
     }
 
+    /** 优先按包名匹配平台，缺少包名时才看平台名，避免返回另一端的配置。 */
     public static function forClient(int $appId, ?string $package, ?string $platform): ?array
     {
         $rows = cache()->remember("system_app_platforms:$appId", 3600, fn () =>
@@ -59,6 +60,7 @@ class SystemAppPlatform extends Model
         throw new \App\Exceptions\ApiException('应用平台或包名不匹配');
     }
 
+    /** 同时清除应用基础信息和平台配置缓存，避免两者版本不一致。 */
     public static function forgetCache(int $appId): void
     {
         cache()->forget("system_apps:$appId");

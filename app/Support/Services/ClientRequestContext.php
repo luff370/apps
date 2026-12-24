@@ -10,7 +10,7 @@ use Illuminate\Http\Request;
  */
 class ClientRequestContext
 {
-    // 用户、档案和订单使用合并后的业务 ID。旧客户端协议和混淆配置仍使用 rawAppId。
+    /** 用户、档案和订单使用的业务 ID。例如合并生效后，10072 的请求归入 10027。 */
     public static function appId(?Request $request = null): ?string
     {
         $raw = self::rawAppId($request);
@@ -38,6 +38,7 @@ class ClientRequestContext
         return (string) ($mapping['app_id'] ?? $id);
     }
 
+    /** 优先读取客户端原始 App-Id。仅传包名时还原旧 ID，供混淆和历史配置使用。 */
     public static function rawAppId(?Request $request = null): ?string
     {
         $request = self::request($request);
@@ -88,6 +89,7 @@ class ClientRequestContext
         return self::trimmedHeader(self::request($request), 'Package-Name');
     }
 
+    /** 先按原始 ID 识别合并应用的平台，其余应用沿用请求头或设备信息。 */
     public static function platform(?Request $request = null): ?string
     {
         $platform = AppIdentity::platform((int) self::rawAppId($request));

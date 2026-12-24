@@ -101,6 +101,7 @@ class MemberOrder extends BaseModel
         'is_trial_period' => 'bool',
     ];
 
+    /** 记录本次尝试的渠道和商户，实际到账以验签通过并成功入账的通知为准。 */
     public function startPayment(string $provider, string $type, string $merchant): void
     {
         // 待支付时允许换商户，最后一次写入只代表支付尝试。回调入账后，状态条件阻止后续覆盖。

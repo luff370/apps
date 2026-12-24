@@ -8,6 +8,7 @@ use RuntimeException;
 
 class AppMergePlan
 {
+    /** 预检合并条件并生成同名账号核实清单。正式执行时加锁重查，防止预检后数据变化。 */
     public function inspect(int $source, int $target, bool $lock = false): array
     {
         $map = config("app_legacy.mappings.$source");
@@ -112,11 +113,13 @@ class AppMergePlan
         return compact('users', 'targets', 'pairs', 'conflicts', 'issues', 'summary');
     }
 
+    /** 判断会员权益当前是否有效，永久会员不比较到期时间。 */
     public static function active(object $user): bool
     {
         return $user->is_vip && ((int) $user->vip_type === 2 || $user->overdue_time > time());
     }
 
+    /** 计算同名账号合并后的权益。永久会员优先，两份有效付费时长核实后累计，其余取较晚到期日。 */
     public static function membership(object $a, object $h): array
     {
         $valid = array_values(array_filter([$a, $h], [self::class, 'active']));
