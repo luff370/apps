@@ -33,6 +33,12 @@ class MemberOrderService extends Service
             ->where('app_id', $this->getAppId())
             ->where('is_enable', 1)
             ->first();
+        $rawId = (int) \App\Support\Services\ClientRequestContext::rawAppId();
+        $platform = \App\Support\Services\AppIdentity::platform($rawId);
+        if ($platform && !MemberProduct::visibleProducts($this->getAppId(), $this->getPlatform(), $this->getMarketChannel())
+            ->contains('id', $productId)) {
+            throw new RequestException('商品不适用于当前平台');
+        }
         if (empty($productInfo)) {
             throw new RequestException('产品不存在或已下架');
         }
@@ -44,6 +50,10 @@ class MemberOrderService extends Service
         }
 
         $order = $this->orderAttributes($productInfo, $userId, $orderNo);
+        if ($platform) {
+            $order['source_app_id'] = $rawId;
+            $order['platform'] = $platform;
+        }
         MemberOrder::query()->create($order);
         logger()->info("会员订单创建成功", $order);
 

@@ -12,6 +12,33 @@ class ClientRequestContext
 {
     public static function appId(?Request $request = null): ?string
     {
+        $raw = self::rawAppId($request);
+        if ($raw === null || !ctype_digit($raw)) {
+            return null;
+        }
+        $id = (int) $raw;
+        if ($id <= 0 || (string) $id !== $raw) {
+            return null;
+        }
+        $mapping = config("app_legacy.mappings.$id");
+        $platform = AppIdentity::platform($id);
+        if ($platform === null) {
+            return $raw;
+        }
+        $package = self::packageName($request);
+        if ($package !== null) {
+            $expected = $mapping['package_name'] ?? \App\Models\SystemAppPlatform::query()
+                ->where('app_id', $id)->where('platform', $platform)->value('package_name');
+            if ($package !== $expected) {
+                return null;
+            }
+        }
+
+        return (string) ($mapping['app_id'] ?? $id);
+    }
+
+    public static function rawAppId(?Request $request = null): ?string
+    {
         $request = self::request($request);
         $header = self::trimmedHeader($request, 'App-Id');
         if ($header !== null) {
@@ -20,7 +47,7 @@ class ClientRequestContext
 
         $id = AppPackageMap::idByPackage(self::packageName($request));
 
-        return $id ? (string) $id : null;
+        return $id ? (string) AppIdentity::protocolId($id, (string) self::packageName($request)) : null;
     }
 
     public static function uuid(?Request $request = null): ?string
@@ -62,6 +89,10 @@ class ClientRequestContext
 
     public static function platform(?Request $request = null): ?string
     {
+        $platform = AppIdentity::platform((int) self::rawAppId($request));
+        if ($platform !== null) {
+            return $platform;
+        }
         $value = self::headerThenProbe('Platform', 'platform', $request);
 
         return $value === null ? null : strtolower($value);

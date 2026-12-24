@@ -37,9 +37,16 @@ class AppConfigService
         return $configs;
     }
 
-    public static function getConfigsByAppIdChannelVersion($appId, $channel, $version): array
+    public static function getConfigsByAppIdChannelVersion($appId, $channel, $version, ?int $rawId = null): array
     {
         $configs = self::getConfigsByAppId($appId);
+        // 旧鸿蒙客户端沿用原全渠道默认值，具体渠道随应用合并。
+        if ($rawId && $rawId !== (int) $appId) {
+            $configs = array_merge(
+                array_filter($configs, fn ($row) => $row['channel'] !== 'all'),
+                array_filter(self::getConfigsByAppId($rawId), fn ($row) => $row['channel'] === 'all')
+            );
+        }
         if (empty($configs)) {
             return [];
         }

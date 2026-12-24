@@ -8,6 +8,10 @@ use App\Models\AppAgreement;
 use App\Models\AppConfig;
 use App\Models\AppVersionPlanTask;
 use App\Models\Merchant;
+use App\Models\SystemApp;
+use App\Models\SystemAppPlatform;
+use App\Support\Services\ClientRequestContext;
+use Illuminate\Support\Arr;
 use App\Services\Service;
 use App\Support\Services\AppPackageMap;
 use App\Support\Services\FormBuilder;
@@ -47,6 +51,12 @@ class AppsService extends Service
         $whiteListFilterMap = $this->userWhiteListFilterMap($appIds);
 
         foreach ($list as &$item) {
+            if ($item instanceof SystemApp && $item->relationLoaded('platforms')) {
+                $item->makeHidden(['secret_key', ...array_diff(SystemAppPlatform::MIRROR_FIELDS, ['platform', 'package_name'])]);
+                foreach ($item->platforms as $platform) {
+                    $platform->account_deletion_url = url('account-deletion/' . $platform->package_name);
+                }
+            }
             $this->applyVersionPlanSnapshot($item, $listedTasks[(int)$item['id']] ?? []);
             $item['user_white_list_filter'] = (int)($whiteListFilterMap[(int)$item['id']] ?? 0);
             $item['account_deletion_url'] = url('account-deletion/' . ($item['package_name'] ?? ''));
@@ -247,27 +257,45 @@ class AppsService extends Service
      */
     public function save($data)
     {
-        if (!empty($data['id'])) {
-            $oldPackage = (string) ($this->dao->value(['id' => $data['id']], 'package_name') ?? '');
-            $this->dao->delCacheById($data['id']);
-            $result = $this->update($data['id'], $data);
-            if ($oldPackage !== (string) ($data['package_name'] ?? '')) {
-                AppPackageMap::rebuild();
+        $creating = empty($data['id']);
+        $app = DB::transaction(function () use ($data, $creating) {
+            $app = $creating ? new SystemApp() : SystemApp::query()
+                ->where('is_del', 0)->lockForUpdate()->find($data['id']);
+            if (!$app) {
+                throw new AdminException('应用不存在');
             }
 
-            return $result;
-        }
-
-        $app = DB::transaction(function () use ($data) {
-            $app = $this->dao->newQuery()->create($data);
-            $this->createAgreementsFromMerchantTemplates($app);
-            $this->createDefaultUserWhiteListFilter((int)$app['id']);
+            $platforms = app(AppPlatformService::class)->prepare($app, $data);
+            $primary = $creating ? reset($platforms) : ($platforms[$app->platform] ?? null);
+            if (!$primary) {
+                throw new AdminException('缺少原默认平台，请刷新后重试');
+            }
+            $common = Arr::except($data, ['id', 'platforms', ...SystemAppPlatform::MIRROR_FIELDS]);
+            if ($creating) {
+                $common['markets'] ??= [];
+            }
+            $app->fill($common + $primary->only(SystemAppPlatform::MIRROR_FIELDS));
+            $app->save();
+            $rebuild = false;
+            foreach ($platforms as $platform) {
+                $rebuild = $rebuild || !$platform->exists || $platform->isDirty('package_name');
+                $app->platforms()->save($platform);
+            }
+            if ($creating) {
+                $this->createAgreementsFromMerchantTemplates($app);
+                $this->createDefaultUserWhiteListFilter((int) $app->id);
+            }
+            DB::afterCommit(function () use ($app, $rebuild) {
+                SystemAppPlatform::forgetCache($app->id);
+                if ($rebuild) {
+                    AppPackageMap::rebuild();
+                }
+            });
 
             return $app;
         });
-        AppPackageMap::rebuild();
 
-        return $app;
+        return $creating ? $app : 1;
     }
 
     /**
@@ -340,6 +368,7 @@ class AppsService extends Service
     public function softDel($id, string $key = null): int
     {
         $result = $this->dao->softDel($id, $key);
+        SystemAppPlatform::forgetCache($id);
         AppPackageMap::rebuild();
 
         return $result;
@@ -360,8 +389,14 @@ class AppsService extends Service
             throw new AdminException(400594);
         }
 
-        $updateData = ['is_enable' => $is_enable];
-        $this->dao->update($id, $updateData);
+        DB::transaction(function () use ($id, $is_enable) {
+            $app = SystemApp::query()->lockForUpdate()->findOrFail($id);
+            if ($is_enable && !$app->platforms()->where('is_enable', 1)->exists()) {
+                throw new AdminException('请先启用至少一个平台');
+            }
+            $app->update(['is_enable' => (int) $is_enable]);
+        });
+        SystemAppPlatform::forgetCache($id);
 
         return true;
     }
@@ -372,6 +407,11 @@ class AppsService extends Service
 
         $appInfo = $this->dao->getRowByCache($id);
         if (!empty($appInfo)) {
+            $platform = SystemAppPlatform::forClient($id, ClientRequestContext::packageName(), ClientRequestContext::platform());
+            if ($platform) {
+                $appInfo = array_replace($appInfo, Arr::only($platform, SystemAppPlatform::MIRROR_FIELDS));
+                $appInfo['is_enable'] = (int) ($appInfo['is_enable'] && $platform['is_enable']);
+            }
             $configFields = [
                 'logo',
                 'is_enable',

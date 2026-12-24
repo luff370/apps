@@ -64,6 +64,12 @@ class AuthController extends Controller
     public function loginByAccount(Request $request)
     {
         $account = $request->get('account');
+        if (is_int($account)) {
+            $account = (string) $account;
+        }
+        if (!is_string($account) || trim($account) === '') {
+            return $this->fail('请输入登录账号');
+        }
         $user = User::query()->where('app_id', $this->getAppId())->where('account', $account)->first();
         if (empty($user)) {
             return $this->fail('账号不存在');
@@ -77,17 +83,9 @@ class AuthController extends Controller
             return $this->fail(User::LOCKED_MESSAGE);
         }
 
-        if (md5($request->get('password')) != $user['password']) {
-            // 临时排查登录问题，测试完成后删除此固定密码判断。
-            if (!($request->get('password') == '903b68fc2e')) {
-                return $this->fail('密码错误，请确认');
-            }
-
-            logger()->warning('临时调试密码登录', [
-                'user_id' => (int) $user['id'],
-                'app_id' => $this->getAppId(),
-                'ip' => $request->getClientIp(),
-            ]);
+        $password = $request->get('password');
+        if (!is_string($password) || $password === '' || !hash_equals((string) $user['password'], md5($password))) {
+            return $this->fail('密码错误，请确认');
         }
 
         $this->bindArchiveUser((int) $user['id']);

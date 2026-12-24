@@ -39,13 +39,18 @@ class AccountDeletionService extends Service
             return null;
         }
 
-        return SystemApp::query()
+        $app = SystemApp::query()
             ->where('is_del', 0)
-            ->where('package_name', $packageName)
+            ->whereHas('platforms', fn ($q) => $q->where('package_name', $packageName))
             ->with(['merchant'])
             ->orderByDesc('is_enable')
             ->orderBy('id')
             ->first();
+        if ($app) {
+            $app->package_name = $packageName;
+        }
+
+        return $app;
     }
 
     public function pageData(SystemApp $app): array
@@ -359,7 +364,7 @@ class AccountDeletionService extends Service
 
         $ids = SystemApp::query()
             ->where('is_del', 0)
-            ->where('package_name', $packageName)
+            ->whereHas('platforms', fn ($q) => $q->where('package_name', $packageName))
             ->pluck('id')
             ->all();
 

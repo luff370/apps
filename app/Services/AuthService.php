@@ -38,7 +38,7 @@ class AuthService extends Service
             ->first();
         if ($thirdUser) {
             $boundUser = $thirdUser->user;
-            if ($boundUser && $boundUser->is_del) {
+            if (!$boundUser || (int) $boundUser->app_id !== (int) $appId || $boundUser->is_del) {
                 throw new AuthException('该账号已注销，如需使用请联系客服');
             }
             if ($boundUser && $boundUser->isLocked()) {
@@ -49,7 +49,7 @@ class AuthService extends Service
             return Token::generate(['user_id' => $thirdUser['user']['id'], 'login_type' => $type, 'is_reg' => 1]);
         }
 
-        $userInfo = User::query()->where('app_id', $appId)->where('uuid', $uuid)->first();
+        $userInfo = User::query()->where('app_id', $appId)->where('uuid', $uuid)->where('is_reg', 0)->first();
         if ($userInfo && $userInfo->is_del) {
             throw new AuthException('该账号已注销，如需使用请联系客服');
         }

@@ -29,10 +29,33 @@ class PaymentService extends Service
                     || $payment['pay_type'] === MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL) {
                     throw new ApiException('支付渠道与订单不匹配');
                 }
+                if ((int) ($payment['business_app_id'] ?? 0) !== (int) $order->app_id
+                    || empty($payment['mch_id']) || empty($tradeNo)) {
+                    throw new ApiException('支付应用或商户与订单不一致');
+                }
+                if (!is_numeric($amount) || $amount <= 0 || round($amount * 100) !== round($order->member_price * 100)) {
+                    throw new ApiException('支付金额与订单不一致');
+                }
                 if ($order->pay_status === MemberOrder::PAY_STATUS_PAID) {
+                    if ((string) $tradeNo !== (string) $order->trade_no
+                        || (string) $order->mch_id !== (string) $payment['mch_id']
+                        || $order->pay_type !== $payment['pay_channel']) {
+                        Log::critical('同一订单收到不同支付流水', [
+                            'order_no' => $orderNo, 'paid_trade_no' => $order->trade_no, 'trade_no' => $tradeNo,
+                            'paid_mch_id' => $order->mch_id, 'mch_id' => $payment['mch_id'],
+                            'paid_channel' => $order->pay_type, 'channel' => $payment['pay_channel'],
+                        ]);
+                        throw new ApiException('支付流水与已支付订单不一致');
+                    }
                     return;
                 }
-
+                // 切换渠道后，先前商户的成功通知仍可能先到。
+                if ($order->mch_id && (string) $order->mch_id !== (string) $payment['mch_id']) {
+                    Log::warning('订单切换商户后收到原渠道通知', [
+                        'order_no' => $orderNo, 'trade_no' => $tradeNo,
+                        'last_mch_id' => $order->mch_id, 'mch_id' => $payment['mch_id'],
+                    ]);
+                }
                 $order->mch_id = $payment['mch_id'];
                 $order->pay_type = $payment['pay_channel'];
                 $order->pay_source = $payment['pay_type'];
@@ -52,7 +75,7 @@ class PaymentService extends Service
     public function recordPayment(MemberOrder $order, $tradeNo, $amount): void
     {
         $member = User::query()->where('id', $order->user_id)->lockForUpdate()->first();
-        if (!$member) {
+        if (!$member || (int) $member->app_id !== (int) $order->app_id || $member->is_del) {
             throw new ApiException('用户信息获取失败');
         }
 

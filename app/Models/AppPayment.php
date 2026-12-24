@@ -44,7 +44,17 @@ class AppPayment extends Model
         'virtual_config',
     ];
 
+    public function scopeForPlatform(Builder $query, ?string $platform): Builder
+    {
+        if (!\Illuminate\Support\Facades\Schema::hasColumn('app_payments', 'platform')) {
+            return $query;
+        }
+        return $query->whereIn('platform', ['all', $platform ?: 'all'])
+            ->orderByRaw("CASE WHEN platform = 'all' THEN 1 ELSE 0 END");
+    }
+
     protected $fillable = [
+        'platform',
         'pay_app_id',
         'app_secret',
         'mini_original_id',
@@ -122,6 +132,41 @@ class AppPayment extends Model
         }
 
         return trim($version);
+    }
+
+    public static function forOrder(MemberOrder $order, string $channel, string $type, ?string $platform, ?string $version = null): ?self
+    {
+        $query = self::query()->where('app_id', $order->app_id)
+            ->where('pay_channel', $channel)->where('pay_type', $type)->where('status', true);
+
+        // 小程序预下单不携带原客户端请求头，沿用拉起时已选定的商户。
+        if (!$platform && $type === self::PayTypeMini && $order->mch_id
+            && $order->pay_type === $channel && $order->pay_source === $type) {
+            $query->where('mch_id', $order->mch_id);
+        } else {
+            $query->forPlatform($platform);
+        }
+        $rows = $query->get();
+        // 旧应用只有通用配置，沿用原来的首条规则。小程序仍按排序取配置。
+        if (!$rows->contains(fn (self $row) => $row->platformSpecific()) && $type !== self::PayTypeMini) {
+            return $rows->first();
+        }
+        return $rows->sortBy([['sort', 'desc'], ['id', 'desc']])
+            ->sortByDesc(fn (self $row) => $row->platformSpecific())
+            ->first(fn (self $row) => !$platform || self::visibleForVersion($row->support_version, $version ?? $order->version));
+    }
+
+    // 旧应用可能仅维护联系人。已配置客服通道时，停用或平台不符不能回退。
+    public static function usesLegacyContact(int $appId): bool
+    {
+        return !self::query()->where('app_id', $appId)
+            ->where(fn (Builder $query) => $query->where('pay_type', self::PayTypeContact)
+                ->orWhere('platform', '<>', 'all'))->exists();
+    }
+
+    public function platformSpecific(): bool
+    {
+        return ($this->platform ?? 'all') !== 'all';
     }
 
     public function scopeWechatVirtual(Builder $query): Builder

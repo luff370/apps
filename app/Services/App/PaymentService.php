@@ -110,6 +110,7 @@ class PaymentService extends Service
         $channelsMap = AppPayment::payChannelMap();
         $typesMap = AppPayment::payTypeMap();
         foreach ($list as &$item) {
+            $item['platform_name'] = \App\Models\SystemApp::platformsMap()[$item['platform'] ?? 'all'] ?? '全部';
             $item['pay_type_name'] = $typesMap[$item['pay_type']] ?? '';
             $item['pay_channel_name'] = $channelsMap[$item['pay_channel']] ?? '';
         }

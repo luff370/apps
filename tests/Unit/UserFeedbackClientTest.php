@@ -20,6 +20,13 @@ class UserFeedbackClientTest extends TestCase
         ]);
         config()->set('database.default', 'feedback_testing');
         DB::setDefaultConnection('feedback_testing');
+        Schema::create('users', function ($table) {
+            $table->id();
+            $table->integer('app_id');
+            $table->integer('is_del')->default(0);
+            $table->string('status')->default('1');
+        });
+        DB::table('users')->insert(['id' => 7, 'app_id' => 10027]);
         foreach ([
             '2024_02_21_013645_create_user_feedback_table.php',
             '2025_01_02_024816_add_app_id_to_user_feedback_table.php',

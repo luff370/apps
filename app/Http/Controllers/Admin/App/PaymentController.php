@@ -69,6 +69,16 @@ class PaymentController extends Controller
             $data['sort'] = request()->has('sort') ? $data['sort'] : ($info['sort'] ?? 0);
             $data['status'] = request()->has('status') ? $data['status'] : ($info['status'] ?? 1);
         }
+        $platform = request()->input('platform', $info->platform ?? 'all');
+        if (!in_array($platform, ['all', ...array_keys(\App\Models\SystemApp::platformsMap())], true)) {
+            return $this->fail('支付平台无效');
+        }
+        if (\App\Support\Services\AppIdentity::batch((int) $data['app_id']) && $platform === 'all') {
+            return $this->fail('合并应用请选择具体支付平台');
+        }
+        if (!$isVirtual && \Illuminate\Support\Facades\Schema::hasColumn('app_payments', 'platform')) {
+            $data['platform'] = $platform;
+        }
         $supportVersion = trim((string) $data['support_version']);
         if ($supportVersion !== '' && !preg_match('/^\d+(\.\d+){0,3}$/', $supportVersion)) {
             return $this->fail('支持版本格式不正确，例如 6.5 或 2.6.5');

@@ -56,6 +56,7 @@ class Payment
     private static function tidyWechatConfig($paymentInfo, $orderNo = ''): array
     {
         return [
+            'business_app_id' => $paymentInfo['app_id'],
             'mch_id' => $paymentInfo['mch_id'],
             'mch_secret_key' => $paymentInfo['payment']['api_key'],
             'mch_secret_cert' => str_replace(['-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----', "\n"], '', $paymentInfo['payment']['private_key']),
@@ -97,6 +98,8 @@ class Payment
             ->where('pay_channel', 'wechat')
             ->where('pay_type', $payType)
             ->where('app_id', $appId)
+            ->forPlatform(ClientRequestContext::platform())
+            ->orderByDesc('sort')->orderByDesc('id')
             ->where('status', true)
             ->first();
         if (empty($paymentInfo)) {
@@ -112,6 +115,7 @@ class Payment
     public static function getWechatConfigByPaymentId($paymentId): array
     {
         $paymentInfo = AppPayment::query()->with('payment')
+            ->where('pay_channel', 'wechat')
             ->where('id', $paymentId)
             ->first();
 
@@ -125,6 +129,7 @@ class Payment
     private static function tidyAlipayConfig($paymentInfo, $orderNo = ''): array
     {
         return [
+            'business_app_id' => $paymentInfo['app_id'],
             'mch_id' => $paymentInfo['mch_id'],
             'app_id' => $paymentInfo['pay_app_id'],
             'app_secret_cert' => $paymentInfo['payment']['private_key'],
@@ -147,6 +152,8 @@ class Payment
             ->where('pay_channel', 'alipay')
             ->where('pay_type', $type)
             ->where('app_id', $appId)
+            ->forPlatform(ClientRequestContext::platform())
+            ->orderByDesc('sort')->orderByDesc('id')
             ->where('status', true)
             ->first();
 
@@ -160,6 +167,7 @@ class Payment
     public static function getAlipayConfigByPaymentId($paymentId): array
     {
         $paymentInfo = AppPayment::query()->with('payment')
+            ->where('pay_channel', 'alipay')
             ->where('id', $paymentId)
             ->first();
 
@@ -188,6 +196,14 @@ class Payment
     /**
      * @throws ApiException
      */
+    public static function getAlipayClient(AppPayment $channel, string $orderNo): \Yansongda\Pay\Provider\Alipay
+    {
+        $config = config('pay');
+        $config['alipay']['default'] = self::tidyAlipayConfig($channel, $orderNo);
+
+        return Pay::alipay($config);
+    }
+
     public static function getAlipayClientByType($appId, $type, $orderNo = ''): \Yansongda\Pay\Provider\Alipay
     {
         $payConfig = config("pay");
@@ -235,6 +251,8 @@ class Payment
             ->where('pay_channel', $channel)
             ->where('pay_type', $payType)
             ->where('app_id', $appId)
+            ->forPlatform(ClientRequestContext::platform())
+            ->orderByDesc('sort')->orderByDesc('id')
             ->value('return_url');
     }
 }

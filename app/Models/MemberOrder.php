@@ -6,6 +6,7 @@
 
 namespace App\Models;
 
+use App\Exceptions\ApiException;
 use Carbon\Carbon;
 
 /**
@@ -100,7 +101,22 @@ class MemberOrder extends BaseModel
         'is_trial_period' => 'bool',
     ];
 
+    public function startPayment(string $provider, string $type, string $merchant): void
+    {
+        // 相同支付方式重试不写库。切换时按原商户和待支付状态更新，避免覆盖回调。
+        $fields = ['pay_type' => $provider, 'pay_source' => $type, 'mch_id' => $merchant];
+        if (!array_diff_assoc($fields, $this->getAttributes())) {
+            return;
+        }
+        $updated = self::query()->whereKey($this->id)->where('pay_status', self::PAY_STATUS_UNPAID)->update($fields);
+        if (!$updated) {
+            throw new ApiException('订单状态已变化，请刷新后重试');
+        }
+    }
+
     protected $fillable = [
+        'source_app_id',
+        'platform',
         'app_id',
         'mch_id',
         'product_id',
