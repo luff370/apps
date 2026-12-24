@@ -4,6 +4,15 @@
 
 **每段单独执行并检查结果。** 所有写命令失败立即停，保持入口关闭，先查批次。禁止把全文拼成脚本运行。以下为 Linux、Bash、MySQL 客户端、独立发布目录和软链接的示例。实际用发布平台时用其等价的切换和回退功能。数据库命令只在一个管理节点运行。代码、维护模式、缓存和进程操作覆盖所有节点。
 
+## 本次核验的发布版本
+
+本地复核的后端业务代码为 `0add613`，管理前端为 `1794dae`。本手册的最终修订在后端该提交之后，仅涉及文档。以下为本次构建的版本变量，先在构建机设置，确认发布仓库可以检出这两个提交。若改用后续提交，先复核差异并重新测试。管理端必须包含虚拟支付平台选择及解密错误保护。
+
+```bash
+BACKEND_SHA=0add61363a01d175039e3975d07930d629cd9901
+ADMIN_SHA=1794daeee1c98678bd7cb8e5cefb9902f7be00ff
+```
+
 ## 放行前先看这四项
 
 1. **旧内容归属**。已确认忽略 10072 的课程 425、426，不迁移、不删除，不改动 10025 的分类 70。仅对第 3 节查出的其他新增内容另行确认。
@@ -55,15 +64,17 @@ df -h "$B"
 
 ## 2. 预发布新代码，暂不切流
 
-在构建机使用两个已审核提交，以下四个变量由发布系统提供。若部署已有构建产物，可跳过克隆和构建。构建产物须让服务用户可读。
+在构建机使用两个已审核提交，仓库地址由发布系统提供，版本使用上文核验值。若部署已有构建产物，可跳过克隆和构建。构建产物须让服务用户可读。
 
 ```bash
-# 以下变量均需在执行前由发布系统提供。必须包含已核验的工作区改动。
+# 确认仓库地址和完整提交号均已设置。
 : "${BACKEND_REPO:?}" "${BACKEND_SHA:?}" "${ADMIN_REPO:?}" "${ADMIN_SHA:?}"
 git clone "$BACKEND_REPO" "$NEW"
 git -C "$NEW" checkout --detach "$BACKEND_SHA"
 git clone "$ADMIN_REPO" "$ROOT/admin-src-$REL"
 git -C "$ROOT/admin-src-$REL" checkout --detach "$ADMIN_SHA"
+test "$(git -C "$NEW" rev-parse HEAD)" = "$BACKEND_SHA" || exit 1
+test "$(git -C "$ROOT/admin-src-$REL" rev-parse HEAD)" = "$ADMIN_SHA" || exit 1
 (
   umask 022
   cd "$ROOT/admin-src-$REL"
@@ -219,11 +230,19 @@ php artisan app:merge 10074 10056 --dry-run --export="$B/10074.json" | tee "$B/1
 php artisan app:merge 10072 10027 --dry-run --export="$B/10072.json" | tee "$B/10072.plan"
 for id in 10074 10072; do
   cp "$B/$id.json" "$B/$id.review.json"
-  jq '{pairs:length,different_password:map(select(.same_password==false))|length,both_vip:map(select(.active_members==2))|length,archive:(map(.archive_android_count)|add // 0)}' "$B/$id.json"
+  jq '{pairs:length,different_password:map(select(.same_password==false))|length,different_spelling:map(select(.same_spelling==false))|length,both_vip:map(select(.active_members==2))|length,archive:(map(.archive_android_count)|add // 0)}' "$B/$id.json"
 done
 ```
 
-两条预检均须成功。导出文件必须不存在，重新导出换新路径。演练中的 58 组同名、4 组密码不同仅作参考。清单包含用户 ID 和数据指纹。逐组对应已核实的归属记录，新增或变化项另核，不得仅凭自填登录名认定同一人。核对双方有效会员的交易、退款、订阅及权益。普通游客保留独立 UID，不按空账号合并。同名保留安卓 UID、鸿蒙密码，双方重新登录。超额时安卓档案加密归档，前台仅留鸿蒙档案，鸿蒙无档案时可能为空，不加清理保护。
+两条预检均须成功。导出文件必须不存在，重新导出换新路径。本次本地演练共 58 组同名，其中 34 组密码不同，7 组登录名按数据库排序规则相等但原文不完全一致。两项可能重叠。10074 有 7 组同名、3 组密码不同、1 组原文不同，10072 分别是 51、31、6 组。以停写后的生产结果为准。清单包含用户 ID 和数据指纹。逐组对应已核实的归属记录，新增或变化项另核，不得仅凭自填登录名认定同一人。核对双方有效会员的交易、退款、订阅及权益。普通游客保留独立 UID，不按空账号合并。同名保留安卓 UID、鸿蒙密码，双方重新登录。超额时安卓档案加密归档，前台仅留鸿蒙档案，鸿蒙无档案时可能为空，不加清理保护。
+
+以下命令将需重点复核的 UID 对写入受限备份目录，不导出明文账号或密码。先与已核实的 UID 对逐一比对，尤其检查拼写差异，不能仅按合计数判断。未能确认的账号不要标记通过，保持停写或取消本次合并。
+
+```bash
+for id in 10074 10072; do
+  jq '[.[] | select(.same_password == false or .same_spelling == false or .active_members == 2 or .archive_android_count > 0) | {source,target,same_password,same_spelling,active_members,archive_android_count}]' "$B/$id.json" > "$B/$id.check.json"
+done
+```
 
 只在 review 副本中将已核实项的 verified 改为布尔值 true。不要修改其他字段、批量放行或复用本地清单。没有冲突时也须传空数组文件。以下检查只校验格式与一致性，不能证明账号归属。
 
@@ -289,11 +308,16 @@ sql -e "SELECT app_id,platform,package_name,is_enable FROM system_app_platforms 
 SELECT id,app_id,platform,pay_channel,pay_type,status,RIGHT(mch_id,4) merchant_tail,notify_url FROM app_payments WHERE app_id IN (10027,10056,10072,10074) ORDER BY id;
 SELECT app_id,COUNT(*) FROM member_orders WHERE app_id IN (10072,10074) GROUP BY app_id;
 SELECT app_id,COUNT(*) FROM users WHERE app_id IN ('10072','10074') AND is_del=0 GROUP BY app_id;
+SELECT m.batch_id,COUNT(*) invalid_pairs FROM app_merge_users m
+ LEFT JOIN users h ON h.id=m.source_user_id LEFT JOIN users a ON a.id=m.target_user_id
+ JOIN app_merge_batches b ON b.id=m.batch_id
+ WHERE m.batch_id IN ($B74,$B72) AND m.source_user_id<>m.target_user_id
+ AND (h.id IS NULL OR a.id IS NULL OR h.is_del<>1 OR a.is_del<>0 OR a.app_id<>b.target_app_id OR NOT (BINARY a.password <=> BINARY h.password)) GROUP BY m.batch_id;
 SELECT batch_id,COUNT(*) mapped,SUM(source_user_id<>target_user_id) paired FROM app_merge_users WHERE batch_id IN ($B74,$B72) GROUP BY batch_id;
 SELECT batch_id,COUNT(*) archived FROM app_merge_changes WHERE table_name='user_profile' AND before_encrypted IS NOT NULL AND batch_id IN ($B74,$B72) AND after_hash=SHA2('N;',256) GROUP BY batch_id;"
 ```
 
-- 订单对账无差异。旧 ID 无残留订单、无未归档用户。两主应用各有安卓、鸿蒙两行，旧应用 is_del=1，原包名保留。10001 业务数据不变。
+- 订单对账无差异。invalid_pairs 查询应无行，代表同名账号归属、归档和密码继承符合预期。旧 ID 无残留订单、无未归档用户。两主应用各有安卓、鸿蒙两行，旧应用 is_del=1，原包名保留。10001 业务数据不变。
 - 用户映射、同名数、归档数对照预检（无归档时查询无行）。每对合并后档案总数等于原双方总数减安卓归档数。抽查同名 UID、双会员到期日、游客、历史订单来源。付款配置编号、商户、回调地址及启停状态与基线一致，仅归属和平台按计划变化。旧混淆配置不重新生成。
 - 若尚未决定放行，避免登录、保存配置、下单及回放通知。任何写入都可能使自动恢复失效。
 
