@@ -36,6 +36,7 @@ class PaymentService extends Service
                 if (!is_numeric($amount) || $amount <= 0 || round($amount * 100) !== round($order->member_price * 100)) {
                     throw new ApiException('支付金额与订单不一致');
                 }
+                // 同一笔通知重试直接确认。另一笔成功流水可能代表双扣，只告警并交由对账处理，不能重复发会员。
                 if ($order->pay_status === MemberOrder::PAY_STATUS_PAID) {
                     if ((string) $tradeNo !== (string) $order->trade_no
                         || (string) $order->mch_id !== (string) $payment['mch_id']

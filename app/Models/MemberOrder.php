@@ -103,7 +103,7 @@ class MemberOrder extends BaseModel
 
     public function startPayment(string $provider, string $type, string $merchant): void
     {
-        // 相同支付方式重试不写库。切换时按原商户和待支付状态更新，避免覆盖回调。
+        // 待支付时允许换商户，最后一次写入只代表支付尝试。回调入账后，状态条件阻止后续覆盖。
         $fields = ['pay_type' => $provider, 'pay_source' => $type, 'mch_id' => $merchant];
         if (!array_diff_assoc($fields, $this->getAttributes())) {
             return;

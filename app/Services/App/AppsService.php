@@ -266,6 +266,7 @@ class AppsService extends Service
             }
 
             $platforms = app(AppPlatformService::class)->prepare($app, $data);
+            // 主表保留默认平台的副本，兼容旧后台。编辑时不能因前端调整顺序而改变默认平台。
             $primary = $creating ? reset($platforms) : ($platforms[$app->platform] ?? null);
             if (!$primary) {
                 throw new AdminException('缺少原默认平台，请刷新后重试');

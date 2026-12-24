@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
  */
 class ClientRequestContext
 {
+    // 用户、档案和订单使用合并后的业务 ID。旧客户端协议和混淆配置仍使用 rawAppId。
     public static function appId(?Request $request = null): ?string
     {
         $raw = self::rawAppId($request);

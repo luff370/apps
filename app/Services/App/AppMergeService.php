@@ -33,6 +33,7 @@ class AppMergeService
             if ($plan['issues']) {
                 throw new RuntimeException(implode('；', $plan['issues']));
             }
+            // 锁定数据后重新核对清单，防止预检后账号归属或需归档的档案数量发生变化。
             $verified = collect($review)->keyBy('source');
             if (count($review) !== count($plan['conflicts']) || $verified->count() !== count($review)) {
                 throw new RuntimeException('同名账号清单数量变化或未提供核实记录');
@@ -70,6 +71,7 @@ class AppMergeService
             DB::table('app_merge_users')->insert([
                 'batch_id' => $batch, 'source_user_id' => $user->id, 'target_user_id' => $to,
             ]);
+            // 游客和无同名冲突的用户保留原 UID。已核实的同名账号使用安卓 UID 和鸿蒙密码。
             if ($to === $user->id) {
                 $journal->change('users', $user, ['app_id' => (string) $target]);
                 continue;
@@ -112,10 +114,12 @@ class AppMergeService
                 if ($uid && isset($pairs[$row->$uid])) {
                     $values[$uid] = $pairs[$row->$uid];
                 }
+                // 旧鸿蒙 app/info 仍读取原 ID 下的默认值，只有具体渠道的配置随业务迁移。
                 if (in_array($table, ['system_config', 'system_config_tab'], true)
                     || ($table === 'app_config' && $row->channel === 'all')) {
                     continue;
                 }
+                // 保留下单来源供追溯。实际付款可以切换平台，不能用这些字段限制支付或回调。
                 if ($table === 'member_orders') {
                     $values['platform'] = (int) $row->app_id === $source ? 'hongmeng' : 'android';
                     $values['source_app_id'] = $row->source_app_id ?? $row->app_id;
@@ -155,6 +159,7 @@ class AppMergeService
         }
         $platform = DB::table('system_app_platforms')->where('app_id', $source)->lockForUpdate()->first();
         $journal->change('system_app_platforms', $platform, ['app_id' => $target]);
+        // 只变更归属和平台，保留支付配置主键，确保历史订单的通知地址仍能找到原商户。
         foreach (DB::table('app_payments')->whereIn('app_id', [$source, $target])->lockForUpdate()->get() as $payment) {
             $journal->change('app_payments', $payment, [
                 'app_id' => $target, 'platform' => (int) $payment->app_id === $source ? 'hongmeng' : 'android',
@@ -179,6 +184,7 @@ class AppMergeService
             }
             $source = $row->source_app_id;
             $target = $row->target_app_id;
+            // 逐行恢复无法发现合并后新增的订单和档案，先校验整个批次涉及的数据，避免覆盖增量。
             if (!hash_equals($row->digest, AppMergeJournal::digest($source, $target))) {
                 throw new RuntimeException('合并后已有新增或修改，停止自动回滚。请单独核对增量，避免覆盖订单和档案。');
             }
@@ -196,6 +202,7 @@ class AppMergeService
 
     private function invalidate(int $source, int $target): void
     {
+        // 缓存刷新失败时数据库已提交。先核对批次状态，再单独刷新缓存，避免重复合并。
         DB::afterCommit(function () use ($source, $target) {
             foreach ([$source, $target] as $id) {
                 SystemAppPlatform::forgetCache($id);

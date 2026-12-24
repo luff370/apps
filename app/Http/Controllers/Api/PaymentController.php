@@ -131,10 +131,11 @@ class PaymentController extends Controller
                     throw new ApiException("订单金额不能小于0.01元");
                 }
 
-                $channel = AppPayment::forOrder($order, $payChannel, $payType, $this->getPlatform(), $this->getAppVersion());
-                if ($payType === Payment::PAY_TYPE_CONTACT && ($channel || AppPayment::usesLegacyContact($order->app_id))) {
-                    return $this->payByWechatContact($order, $channel?->mch_id ?? '0');
+                // 微信联系人由应用关联的启用二维码独立管理，不依赖支付商户配置。
+                if ($payType === Payment::PAY_TYPE_CONTACT) {
+                    return $this->payByWechatContact($order);
                 }
+                $channel = AppPayment::forOrder($order, $payChannel, $payType, $this->getPlatform(), $this->getAppVersion());
                 if (!$channel?->payment) {
                     throw new ApiException('未开通的支付渠道');
                 }
@@ -502,14 +503,14 @@ class PaymentController extends Controller
     /**
      * @throws ApiException
      */
-    private function payByWechatContact(MemberOrder $order, string $merchant)
+    private function payByWechatContact(MemberOrder $order)
     {
         $contact = app(AppPayContactService::class)->pickNext((int) $order->app_id);
         if (!$contact) {
             return $this->fail('暂无可用的微信联系人');
         }
 
-        $order->startPayment(Payment::PAY_CHANNEL_WX, Payment::PAY_TYPE_CONTACT, $merchant);
+        $order->startPayment(Payment::PAY_CHANNEL_WX, Payment::PAY_TYPE_CONTACT, '0');
         return $this->success([
             'pay_channel' => Payment::PAY_CHANNEL_WX,
             'pay_channel_name' => '微信支付',

@@ -258,6 +258,7 @@ class PayCallbackController extends Controller
                 return response()->json(['message' => 'Invalid trade_state'], 400);
             }
 
+            // 微信验签后的身份差异暂时只记日志，需按通知配置和流水对账。业务应用及金额仍由入账服务校验。
             $appId = $config['app_id'] ?: ($config['mini_app_id'] ?: $config['mp_app_id']);
             if (!$appId || (string) ($resource['appid'] ?? '') !== (string) $appId
                 || (string) ($resource['mchid'] ?? '') !== (string) $config['mch_id']) {
@@ -306,6 +307,7 @@ class PayCallbackController extends Controller
                 return response()->json(['message' => 'Invalid trade_status'], 400);
             }
 
+            // 支付宝 app_id 是第三方应用标识，差异仅告警。业务归属使用支付配置中的 business_app_id。
             if (empty($config['app_id']) || (string) ($data['app_id'] ?? '') !== (string) $config['app_id']) {
                 Log::error('支付宝通知应用不匹配', [
                     'payment_id' => $id,

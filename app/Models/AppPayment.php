@@ -156,14 +156,6 @@ class AppPayment extends Model
             ->first(fn (self $row) => !$platform || self::visibleForVersion($row->support_version, $version ?? $order->version));
     }
 
-    // 旧应用可能仅维护联系人。已配置客服通道时，停用或平台不符不能回退。
-    public static function usesLegacyContact(int $appId): bool
-    {
-        return !self::query()->where('app_id', $appId)
-            ->where(fn (Builder $query) => $query->where('pay_type', self::PayTypeContact)
-                ->orWhere('platform', '<>', 'all'))->exists();
-    }
-
     public function platformSpecific(): bool
     {
         return ($this->platform ?? 'all') !== 'all';

@@ -136,6 +136,7 @@ class AppMergePlan
                     throw new RuntimeException("用户 {$u->id} 缺少可核对的付费订单");
                 }
             }
+            // 两份到期时间各包含一次当前时间，减去一次后仅叠加剩余时长。
             $until = $a->overdue_time + $h->overdue_time - time();
         }
         return ['is_vip' => 1, 'vip_type' => in_array(1, $types, true) ? 1 : $types[0],

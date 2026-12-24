@@ -739,13 +739,8 @@ class WechatVirtualPayTest extends TestCase
         $pending->startPayment('alipay', 'app', '123');
         $this->assertSame([], DB::getQueryLog());
         DB::disableQueryLog();
-        try {
-            $stale->startPayment('wechat', 'h5', '456');
-            $this->fail('过期请求不应覆盖新商户');
-        } catch (\App\Exceptions\ApiException $e) {
-            $this->assertDatabaseHas('member_orders', ['mch_id' => '123']);
-        }
-        $pending->startPayment('wechat', 'h5', '456');
+        // 即使读取订单时尚未选择商户，待支付期间也允许切换到其他渠道。
+        $stale->startPayment('wechat', 'h5', '456');
         $this->assertDatabaseHas('member_orders', ['mch_id' => '456', 'pay_source' => 'h5']);
         $pending->refresh();
         $a = ['business_app_id' => 501, 'pay_channel' => 'alipay', 'pay_type' => 'app', 'mch_id' => '123'];
@@ -789,17 +784,31 @@ class WechatVirtualPayTest extends TestCase
         $this->assertSame('123', AppPayment::forOrder($order, 'wechat', 'mini', null)->mch_id);
     }
 
-    public function test_disabled_contact_channel_cannot_fall_back_to_legacy_contacts(): void
+    public function test_wechat_contacts_rotate_independently_of_payment_channels(): void
     {
-        Schema::table('app_payments', fn (Blueprint $table) => $table->string('platform')->default('all'));
-        $this->assertTrue(AppPayment::usesLegacyContact(501));
-        DB::table('app_payments')->insert([
-            'app_id' => 501, 'pay_channel' => 'wechat', 'pay_type' => 'contact',
-            'pay_app_id' => '', 'status' => false,
+        (require database_path('migrations/2026_10_07_173700_create_app_pay_contacts_table.php'))->up();
+        // 不提供支付通道表，确保联系人支付不会查询它。
+        Schema::drop('app_payments');
+        foreach ([1, 2, 3, 4] as $id) {
+            DB::table('app_pay_contacts')->insert([
+                'id' => $id, 'name' => "客服$id", 'image' => "qr$id", 'is_enable' => $id !== 1,
+            ]);
+            DB::table('app_pay_contact_apps')->insert(['contact_id' => $id, 'app_id' => $id === 2 ? 502 : 501]);
+        }
+        DB::table('member_orders')->insert([
+            'app_id' => 501, 'user_id' => 7, 'order_no' => 'contact', 'member_price' => 6, 'mch_id' => '123',
         ]);
-        $this->assertFalse(AppPayment::usesLegacyContact(501));
-        $order = new MemberOrder(['app_id' => 501]);
-        $this->assertNull(AppPayment::forOrder($order, 'wechat', 'contact', 'android'));
+        $params = ['order_no' => 'contact', 'order_type' => 'member', 'pay_channel' => 'wechat', 'pay_type' => 'contact'];
+        foreach ([3, 4, 3] as $id) {
+            $this->postJson('/api/payment/order', $params, $this->appHeaders)
+                ->assertJsonPath('status', 200)->assertJsonPath('data.name', "客服$id")
+                ->assertJsonPath('data.image', "qr$id")->assertJsonPath('data.order_no', 'contact');
+        }
+        $this->assertDatabaseHas('member_orders', ['pay_source' => 'contact', 'mch_id' => '0', 'pay_status' => 'unpaid']);
+        $this->assertDatabaseHas('app_pay_contact_apps', ['contact_id' => 3, 'assign_count' => 2]);
+        DB::table('app_pay_contacts')->whereIn('id', [3, 4])->update(['is_enable' => 0]);
+        $this->postJson('/api/payment/order', $params, $this->appHeaders)
+            ->assertJsonPath('msg', '暂无可用的微信联系人')->assertJsonPath('data', null);
     }
 
     private function migrateVirtualPayments(): void

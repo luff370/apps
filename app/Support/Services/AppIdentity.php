@@ -30,6 +30,7 @@ class AppIdentity
         return null;
     }
 
+    // 仅传包名时，平台表返回的是主应用 ID。按旧包名还原鸿蒙客户端原先使用的协议 ID。
     public static function protocolId(int $appId, string $package): int
     {
         foreach (config('app_legacy.mappings', []) as $source => $map) {
