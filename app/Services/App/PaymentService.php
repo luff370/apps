@@ -9,6 +9,7 @@ use App\Models\SystemPayment;
 use App\Dao\App\PaymentDao;
 use App\Exceptions\AdminException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Contracts\Encryption\DecryptException;
 
 class PaymentService extends Service
 {
@@ -29,6 +30,16 @@ class PaymentService extends Service
         return $this->dao->newQuery()->create($data);
     }
 
+    // 仅后台使用。解密失败不能当成空配置保存，否则会覆盖原来的支付凭据。
+    public function virtualSettings(AppPayment $payment): array
+    {
+        try {
+            return $payment->virtual_config ?? [];
+        } catch (DecryptException $e) {
+            throw new AdminException('虚拟支付配置无法解密，请核对当前环境的 APP_KEY 和原始配置');
+        }
+    }
+
     public function saveVirtual(array $data, array $input): void
     {
         DB::transaction(function () use ($data, $input) {
@@ -46,7 +57,7 @@ class PaymentService extends Service
             }
 
             $payment ??= new AppPayment();
-            $settings = $payment->virtual_config ?? [];
+            $settings = $this->virtualSettings($payment);
             $settings['offer_id'] = $input['virtual_offer_id'];
             unset($settings['env']);
             foreach (['app_secret', 'app_key', 'push_token', 'push_aes_key'] as $field) {
@@ -65,7 +76,7 @@ class PaymentService extends Service
             }
 
             $payment->fill(array_intersect_key($data, array_flip([
-                'app_id', 'pay_app_id', 'pay_type', 'pay_channel', 'mch_id', 'support_version', 'status', 'sort', 'remark',
+                'app_id', 'platform', 'pay_app_id', 'pay_type', 'pay_channel', 'mch_id', 'support_version', 'status', 'sort', 'remark',
             ])));
             $payment->return_url = '';
             $payment->virtual_config = $settings;
@@ -83,7 +94,7 @@ class PaymentService extends Service
             throw new AdminException('来源配置关联的支付通道未启用');
         }
 
-        $settings = $source->virtual_config ?? [];
+        $settings = $this->virtualSettings($source);
         if (empty($settings['offer_id'])) {
             throw new AdminException('来源配置未填写 OfferID');
         }
@@ -96,6 +107,9 @@ class PaymentService extends Service
             'status' => false,
         ] + $source->only(['pay_app_id', 'mch_id', 'support_version', 'sort', 'remark']);
 
+        if (isset($source->platform)) {
+            $data['platform'] = $source->platform;
+        }
         $this->saveVirtual($data, [
             'virtual_offer_id' => $settings['offer_id'],
             'virtual_app_secret' => $settings['app_secret'] ?? null,

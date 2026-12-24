@@ -23,11 +23,12 @@ class WechatVirtualOrderService
 
     public function create(int $appId, int $userId, int $productId, ?string $requestId): MemberOrder
     {
+        // 重试也会签发新凭证，必须先检查当前客户端是否允许发起支付。
+        $app = $this->wechat->app($appId, platform: $this->memberOrders->getPlatform() ?? 'all');
         if ($existing = $this->findRetriedOrder($appId, $userId, $requestId)) {
             return $this->checkRequestProduct($existing, $productId);
         }
 
-        $app = $this->wechat->app($appId);
         $env = $app['env'] ?? 0;
         $this->wechat->appKey($app, $env);
         $product = MemberProduct::query()->where('app_id', $appId)->where('is_enable', 1)->find($productId);
@@ -112,7 +113,7 @@ class WechatVirtualOrderService
     public function urlLink(MemberOrder $order, string $version): string
     {
         $this->assertPending($order);
-        $app = $this->wechat->app($order->app_id);
+        $app = $this->wechat->app($order->app_id, platform: $this->memberOrders->getPlatform() ?? 'all');
 
         return WechatMiniSession::urlLink(
             $app['mini_app_id'],

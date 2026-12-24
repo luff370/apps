@@ -151,9 +151,47 @@ class WechatVirtualPayTest extends TestCase
 
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]
+    public function test_virtual_platform_limits_new_payments_but_not_status_or_delivery(): void
+    {
+        $this->migrateVirtualPayments();
+        Schema::table('app_payments', fn (Blueprint $table) => $table->string('platform')->default('all'));
+        $channel = $this->createVirtualPaymentChannel(['platform' => 'android']);
+        $harmony = ['Platform' => 'hongmeng'] + $this->appHeaders;
+        $this->postJson('/api/payment/channels', [], $harmony)->assertJsonCount(0, 'data');
+        $this->postJson('/api/payment/channels', [], $this->appHeaders)->assertJsonPath('data.0.pay_type', 'mini_virtual');
+        $id = (string) Str::uuid();
+        $input = ['product_id' => 11, 'pay_type' => 'mini_virtual', 'request_id' => $id];
+        $blocked = '当前平台未开放微信虚拟支付';
+        $this->postJson('/api/member/order', $input, $harmony)->assertJsonPath('msg', $blocked);
+        $this->assertDatabaseCount('member_orders', 0);
+        $order = $this->order(11, $id);
+        $this->postJson(self::ROOT . 'order', $input, $harmony)->assertJsonPath('msg', $blocked);
+        foreach (['/api/payment/mini/url-link', self::ROOT . 'url-link'] as $url) {
+            $this->postJson($url, ['order_no' => $order['order_no']], $harmony)->assertJsonPath('msg', $blocked);
+        }
+        Http::fake(['https://api.weixin.qq.com/sns/jscode2session*' => Http::response([
+            'openid' => 'payer-openid', 'session_key' => 'test-session-key',
+        ])]);
+        $this->prepay($order);
+        // 原凭证只包含过期时间和签名。平台切换只限制新发起的请求。
+        [$expires] = explode('.', $order['payment_token']);
+        $this->assertSame($expires . '.' . hash_hmac('sha256',
+            "wechat_virtual_pay|{$order['order_no']}|{$expires}", app('encrypter')->getKey()), $order['payment_token']);
+        $channel->update(['platform' => 'hongmeng']);
+        $this->postJson('/api/member/order', $input, $this->appHeaders)->assertJsonPath('msg', $blocked);
+        $this->prepay($order);
+        $this->postJson(self::ROOT . 'status', $this->credentials($order))->assertJsonPath('status', 200);
+        $this->postJson(self::ROOT . 'order', $input, $harmony)->assertJsonPath('data.order_no', $order['order_no']);
+        $this->push($this->delivery($order, 'member_month'))->assertContent('success');
+        $this->assertDatabaseHas('member_orders', ['order_no' => $order['order_no'], 'pay_status' => 'paid']);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_admin_virtual_payment_requires_a_channel_and_confirmed_notification(): void
     {
         $this->migrateVirtualPayments();
+        Schema::table('app_payments', fn (Blueprint $table) => $table->string('platform')->default('all'));
         $this->withoutMiddleware([AdminAuthMiddleware::class, AdminLogMiddleware::class]);
         Schema::create('system_apps', fn (Blueprint $table) => $table->id());
         DB::table('system_apps')->insert(['id' => 501]);
@@ -170,6 +208,7 @@ class WechatVirtualPayTest extends TestCase
             'pay_app_id' => self::APP_ID,
             'mch_id' => '310000001',
             'support_version' => '2.0.0',
+            'platform' => 'android',
             'virtual_offer_id' => '87654321',
             'virtual_app_key' => 'configured-app-key',
             'virtual_app_secret' => 'configured-app-secret',
@@ -197,6 +236,7 @@ class WechatVirtualPayTest extends TestCase
         $this->assertStringNotContainsString('configured-app-secret', $payment->getRawOriginal('virtual_config'));
         $this->assertSame('configured-app-key', $payment->virtual_config['app_key']);
         $this->getJson('/admin/app/payment/' . $payment->id)
+            ->assertJsonPath('data.platform', 'android')
             ->assertJsonPath('data.virtual_offer_id', '87654321')
             ->assertJsonPath('data.mch_id', '310000001')
             ->assertJsonMissingPath('data.virtual_env')
@@ -230,11 +270,12 @@ class WechatVirtualPayTest extends TestCase
         $this->putJson('/admin/app/payment/' . $payment->id . '/set_status/0')->assertJsonPath('status', 200);
         $this->postJson('/api/payment/channels', [], ['App-Version' => '2.0.0'] + $this->appHeaders)->assertJsonCount(0, 'data');
         $edit = [
-            'id' => $payment->id, 'virtual_app_key' => '', 'virtual_app_secret' => '',
+            'id' => $payment->id, 'platform' => 'hongmeng', 'virtual_app_key' => '', 'virtual_app_secret' => '',
             'virtual_push_token' => '', 'virtual_push_aes_key' => '',
         ] + $input;
         $this->postJson('/admin/app/payment', $edit)->assertJsonPath('status', 200);
         $this->assertSame('configured-app-key', $payment->refresh()->virtual_config['app_key']);
+        $this->assertSame('hongmeng', $payment->platform);
         $this->assertFalse((bool) $payment->status);
         $this->getJson('/admin/app/payment/' . $payment->id)
             ->assertJsonMissingPath('data.virtual_push_token')
@@ -253,15 +294,43 @@ class WechatVirtualPayTest extends TestCase
 
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]
+    public function test_unreadable_virtual_credentials_allow_basic_details_but_no_save_or_copy(): void
+    {
+        $this->migrateVirtualPayments();
+        $this->withoutMiddleware([AdminAuthMiddleware::class, AdminLogMiddleware::class]);
+        Schema::create('system_apps', fn (Blueprint $table) => $table->id());
+        DB::table('system_apps')->insert([['id' => 501], ['id' => 502]]);
+        $this->createSystemPaymentsTable();
+        DB::table('system_payments')->insert(['mch_id' => '310000001', 'type' => 'wechat', 'is_enable' => true]);
+        $payment = $this->createVirtualPaymentChannel(['status' => false]);
+        $other = new \Illuminate\Encryption\Encrypter(random_bytes(32), 'AES-256-CBC');
+        $ciphertext = $other->encryptString('{"offer_id":"87654321"}');
+        DB::table('app_payments')->where('id', $payment->id)->update(['virtual_config' => $ciphertext]);
+        $url = '/admin/app/payment/' . $payment->id;
+        $message = '虚拟支付配置无法解密，请核对当前环境的 APP_KEY 和原始配置';
+        $this->getJson($url)->assertJsonPath('status', 200)
+            ->assertJsonPath('data.id', $payment->id)->assertJsonPath('data.virtual_config_error', $message)
+            ->assertJsonMissingPath('data.virtual_config')->assertJsonMissingPath('data.virtual_offer_id')
+            ->assertJsonMissingPath('data.app_secret');
+        $this->postJson('/admin/app/payment', $payment->only(['id', 'app_id', 'pay_channel', 'pay_type', 'pay_app_id', 'mch_id'])
+            + ['virtual_offer_id' => '12345'])->assertJsonPath('msg', $message);
+        $this->postJson($url . '/copy', ['target_app_id' => 502])->assertJsonPath('msg', $message);
+        $this->assertSame($ciphertext, $payment->fresh()->getRawOriginal('virtual_config'));
+        $this->assertDatabaseMissing('app_payments', ['app_id' => 502]);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_admin_copies_virtual_payment_credentials_without_overwriting_or_exposing_them(): void
     {
         $this->migrateVirtualPayments();
+        Schema::table('app_payments', fn (Blueprint $table) => $table->string('platform')->default('all'));
         $this->withoutMiddleware([AdminAuthMiddleware::class, AdminLogMiddleware::class]);
         Schema::create('system_apps', fn (Blueprint $table) => $table->id());
         DB::table('system_apps')->insert([['id' => 501], ['id' => 502], ['id' => 503]]);
         $this->createSystemPaymentsTable();
         DB::table('system_payments')->insert(['mch_id' => '310000001', 'type' => 'wechat', 'is_enable' => true]);
-        $source = $this->createVirtualPaymentChannel(['support_version' => '2.6.6', 'sort' => 4, 'remark' => '原配置']);
+        $source = $this->createVirtualPaymentChannel(['platform' => 'android', 'support_version' => '2.6.6', 'sort' => 4, 'remark' => '原配置']);
         $existing = $this->createVirtualPaymentChannel([
             'app_id' => 503, 'pay_app_id' => 'wxfedcba9876543210', 'status' => false,
         ])->refresh();
@@ -276,7 +345,7 @@ class WechatVirtualPayTest extends TestCase
         $this->postJson($copyUrl, ['target_app_id' => 502])
             ->assertExactJson(['status' => 200, 'msg' => '复制成功，新配置默认停用', 'data' => null]);
         $copied = AppPayment::query()->wechatVirtual()->where('app_id', 502)->sole();
-        $copiedFields = ['pay_app_id', 'mch_id', 'support_version', 'sort', 'remark', 'notify_url'];
+        $copiedFields = ['platform', 'pay_app_id', 'mch_id', 'support_version', 'sort', 'remark', 'notify_url'];
         $this->assertSame($source->fresh()->only($copiedFields), $copied->only($copiedFields));
         $this->assertFalse((bool) $copied->status);
         $this->assertEquals($source->virtual_config, $copied->virtual_config);

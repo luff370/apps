@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Http;
 
 class WechatVirtualPay
 {
-    public function app(int $appId, bool $includeDisabled = false): array
+    public function app(int $appId, bool $includeDisabled = false, ?string $platform = null): array
     {
         $payment = AppPayment::query()->wechatVirtual()->where('app_id', $appId)->first();
         if (!$payment) {
@@ -20,6 +20,12 @@ class WechatVirtualPay
         }
         if (!$includeDisabled && (!$payment->status || !$payment->mch_id)) {
             throw new ApiException('当前应用未启用微信虚拟支付通道');
+        }
+
+        // 只有客户端下单和拉起链接时传平台。小程序预支付、回调和对账沿用原流程。
+        $scope = $payment->platform ?? 'all';
+        if ($platform !== null && $scope !== 'all' && $scope !== $platform) {
+            throw new ApiException('当前平台未开放微信虚拟支付');
         }
 
         $app = $this->settings($payment);
