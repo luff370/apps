@@ -19,6 +19,8 @@ class RechargeStatisticsController extends Controller
      */
     public function summary(Request $request, OperationStatisticsService $service): JsonResponse
     {
+        $cutoffTime = $request->validate(['cutoff_time' => 'sometimes|required|date_format:H:i:s'])['cutoff_time'] ?? null;
+
         return $this->success($service->rechargeSummary($request->only([
             'app_id',
             'app_ids',
@@ -26,7 +28,7 @@ class RechargeStatisticsController extends Controller
             'end_date',
             'market_channel',
             'version',
-        ])));
+        ]), $cutoffTime));
     }
 
     /**

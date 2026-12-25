@@ -17,7 +17,9 @@ class UserStatisticController extends Controller
      */
     public function getBasic(Request $request, UserStatisticsService $service): JsonResponse
     {
-        return $this->success($service->reportBasic($this->reportFilter($request)));
+        $cutoffTime = $request->validate(['cutoff_time' => 'sometimes|required|date_format:H:i:s'])['cutoff_time'] ?? null;
+
+        return $this->success($service->reportBasic($this->reportFilter($request), $cutoffTime));
     }
 
     /**
@@ -33,7 +35,9 @@ class UserStatisticController extends Controller
      */
     public function getAppList(Request $request, UserStatisticsService $service): JsonResponse
     {
-        return $this->success($service->reportByApp($this->reportFilter($request)));
+        $cutoffTime = $request->validate(['cutoff_time' => 'sometimes|required|date_format:H:i:s'])['cutoff_time'] ?? null;
+
+        return $this->success($service->reportByApp($this->reportFilter($request), $cutoffTime));
     }
 
     public function getChannelList(Request $request, UserStatisticsService $service): JsonResponse

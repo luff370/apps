@@ -55,17 +55,21 @@ class OperationStatisticsService
     /**
      * 充值统计汇总：按应用和时间范围计算注册、新增充值、活跃、下单、支付、试用、续费、取消等转化指标。
      */
-    public function rechargeSummary(array $filter): array
+    public function rechargeSummary(array $filter, ?string $cutoffTime = null): array
     {
         [$start, $end] = $this->dateRange($filter, true);
+        $eventEnd = $end->copy()->endOfDay();
+        if ($cutoffTime !== null && $start->isSameDay($end)) {
+            $eventEnd->setTimeFromTimeString($cutoffTime);
+        }
         $rechargeFilter = $this->rechargeFilter($filter);
-        $orderQuery = $this->memberOrders($start, $end, $rechargeFilter);
-        $paidOrderQuery = $this->paidMemberOrders($start, $end, $rechargeFilter);
+        $orderQuery = $this->memberOrders($start, $eventEnd, $rechargeFilter);
+        $paidOrderQuery = $this->paidMemberOrders($start, $end, $rechargeFilter, $eventEnd);
         $activeUsers = $this->activeUsers($start, $end, $rechargeFilter);
-        $registeredUsers = $this->newUsers($start, $end, $rechargeFilter);
-        $newUsers = $this->newUuidUsers($start, $end, $rechargeFilter);
+        $registeredUsers = $this->newUsers($start, $end, $rechargeFilter, $eventEnd);
+        $newUsers = $this->newUuidUsers($start, $end, $rechargeFilter, $eventEnd);
         $umengUsers = $this->rechargeUmengUsers($start, $end, $rechargeFilter);
-        $newRechargeUsers = $this->newRechargeUsers($start, $end, $rechargeFilter);
+        $newRechargeUsers = $this->newRechargeUsers($start, $eventEnd, $rechargeFilter);
 
         $orderUsers = (clone $orderQuery)->distinct('user_id')->count('user_id');
         $orderCount = (clone $orderQuery)->count();
@@ -77,9 +81,10 @@ class OperationStatisticsService
         $paidUsers = (clone $paidOrderQuery)->distinct('user_id')->count('user_id');
         $paymentAccountStats = $this->paymentAccountStats($paidOrderQuery);
 
-        $trialUsers = $this->trialUsers($start, $end, $rechargeFilter);
+        $trialUsers = $this->trialUsers($start, $eventEnd, $rechargeFilter);
+        // renewal_date 是下次计划续订时间，续订仍按整日统计。
         $renew = $this->renewStats($start, $end, $rechargeFilter);
-        $cancel = $this->cancelStats($start, $end, $rechargeFilter);
+        $cancel = $this->cancelStats($start, $eventEnd, $rechargeFilter);
 
         return [
             'registered_users' => $registeredUsers,
@@ -971,12 +976,12 @@ class OperationStatisticsService
      * 新增人数：区间内首次出现的客户端 UUID，口径与用户统计一致。
      * 带版本时按首次出现时写入的 version 筛选，历史空版本不计入。
      */
-    private function newUuidUsers(Carbon $start, Carbon $end, int|array $filter): int
+    private function newUuidUsers(Carbon $start, Carbon $end, int|array $filter, ?Carbon $cutoff = null): int
     {
         $filter = $this->normalizeUserFilter($filter);
 
         return (int) UserUuid::query()
-            ->whereBetween('created_at', [$start->copy()->startOfDay(), $end->copy()->endOfDay()])
+            ->whereBetween('created_at', [$start->copy()->startOfDay(), $cutoff ?? $end->copy()->endOfDay()])
             ->tap(fn (Builder $query) => $this->applyAppFilter($query, $filter))
             ->when(
                 $filter['market_channel'] !== '',
@@ -990,12 +995,12 @@ class OperationStatisticsService
      * 注册人数：按 users.reg_time 现查，口径与用户统计一致。
      * 带版本时只计注册当时写入的 app_version，历史空版本不计入。
      */
-    private function newUsers(Carbon $start, Carbon $end, int|array $filter): int
+    private function newUsers(Carbon $start, Carbon $end, int|array $filter, ?Carbon $cutoff = null): int
     {
         $filter = $this->normalizeUserFilter($filter);
 
         return (int) User::query()
-            ->whereBetween('reg_time', [$start->copy()->startOfDay()->timestamp, $end->copy()->endOfDay()->timestamp])
+            ->whereBetween('reg_time', [$start->copy()->startOfDay()->timestamp, ($cutoff ?? $end->copy()->endOfDay())->timestamp])
             ->tap(fn (Builder $query) => $this->applyAppFilter($query, $filter))
             ->when(
                 $filter['market_channel'] !== '',
@@ -1058,7 +1063,7 @@ class OperationStatisticsService
         $member = MemberOrder::query()
             ->where('is_trial_period', 1)
             ->tap(fn (Builder $query) => $this->applyRechargeFilter($query, $filter))
-            ->whereBetween('purchase_date', [$start->copy()->startOfDay(), $end->copy()->endOfDay()])
+            ->whereBetween('purchase_date', [$start, $end])
             ->distinct('user_id')
             ->count('user_id');
 
@@ -1066,7 +1071,7 @@ class OperationStatisticsService
             ->where('is_trial_period', 1)
             ->tap(fn (Builder $query) => $this->applyAppFilter($query, $filter))
             ->when($this->hasOrderDimensionFilter($filter), fn (Builder $query) => $this->filterSubscriptionByMemberOrder($query, $filter))
-            ->whereBetween('purchase_date', [$start->copy()->startOfDay(), $end->copy()->endOfDay()])
+            ->whereBetween('purchase_date', [$start, $end])
             ->distinct('user_id')
             ->count('user_id');
 
@@ -1100,7 +1105,7 @@ class OperationStatisticsService
             ->whereNotNull('cancellation_date')
             ->tap(fn (Builder $query) => $this->applyAppFilter($query, $filter))
             ->when($this->hasOrderDimensionFilter($filter), fn (Builder $query) => $this->filterSubscriptionByMemberOrder($query, $filter))
-            ->whereBetween('cancellation_date', [$start->copy()->startOfDay(), $end->copy()->endOfDay()]);
+            ->whereBetween('cancellation_date', [$start, $end]);
 
         return [
             'users' => (clone $query)->distinct('user_id')->count('user_id'),
@@ -1128,8 +1133,8 @@ class OperationStatisticsService
         return (int) DB::query()
             ->fromSub($firstPaid, 'first_paid')
             ->whereBetween('first_pay_time', [
-                $start->copy()->startOfDay()->timestamp,
-                $end->copy()->endOfDay()->timestamp,
+                $start->timestamp,
+                $end->timestamp,
             ])
             ->count();
     }
@@ -1139,13 +1144,13 @@ class OperationStatisticsService
      *
      * paid 和 pay_status 两套字段都兼容。已退款订单不再计入笔数和金额，部分退款仍保留，金额另扣退款。
      */
-    private function paidMemberOrders(Carbon $start, Carbon $end, int|array $filter): Builder
+    private function paidMemberOrders(Carbon $start, Carbon $end, int|array $filter, ?Carbon $cutoff = null): Builder
     {
         $filter = is_array($filter) ? $filter : ['app_id' => $filter, 'market_channel' => '', 'version' => ''];
 
         return MemberOrder::query()
             ->tap(fn (Builder $query) => $this->applyRechargeFilter($query, $filter))
-            ->whereBetween('pay_time', [$start->copy()->startOfDay()->timestamp, $end->copy()->endOfDay()->timestamp])
+            ->whereBetween('pay_time', [$start->copy()->startOfDay()->timestamp, ($cutoff ?? $end->copy()->endOfDay())->timestamp])
             ->tap(fn (Builder $query) => $this->whereEffectivePaid($query));
     }
 
@@ -1216,7 +1221,7 @@ class OperationStatisticsService
 
         return MemberOrder::query()
             ->tap(fn (Builder $query) => $this->applyRechargeFilter($query, $filter))
-            ->whereBetween('created_at', [$start->copy()->startOfDay(), $end->copy()->endOfDay()]);
+            ->whereBetween('created_at', [$start, $end]);
     }
 
     /**

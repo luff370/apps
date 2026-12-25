@@ -203,15 +203,16 @@ class UserStatisticsService extends Service
     /**
      * 报表管理-用户统计汇总：活跃用户读日表，新增用户=新增 UUID，注册用户现查 users.reg_time。
      */
-    public function reportBasic(array $filter): array
+    public function reportBasic(array $filter, ?string $cutoffTime = null): array
     {
         [$start, $end, $appId, $marketChannel, $umeng] = $this->reportFilter($filter);
         if ($umeng) {
             return $this->umengSummary($start, $end, $appId, $marketChannel);
         }
+        $eventEnd = $cutoffTime !== null && $start->isSameDay($end) ? $end->copy()->setTimeFromTimeString($cutoffTime) : $end;
         $activeUsers = $this->activeUsers($start, $end, $appId, $marketChannel, $umeng);
-        $newUsers = $this->newUuidUsers($start, $end, $appId, $marketChannel, $umeng);
-        $registeredUsers = $this->registeredUsers($start, $end, $appId, $marketChannel, $umeng);
+        $newUsers = $this->newUuidUsers($start, $eventEnd, $appId, $marketChannel, $umeng);
+        $registeredUsers = $this->registeredUsers($start, $eventEnd, $appId, $marketChannel, $umeng);
 
         return [
             'active_users' => $activeUsers,
@@ -267,14 +268,15 @@ class UserStatisticsService extends Service
     /**
      * 报表管理-用户统计按应用列表，筛选条件与汇总/趋势一致。
      */
-    public function reportByApp(array $filter): array
+    public function reportByApp(array $filter, ?string $cutoffTime = null): array
     {
         [$start, $end, $appId, $marketChannel, $umeng] = $this->reportFilter($filter);
         if ($umeng) {
             return $this->umengByApp($start, $end, $appId, $marketChannel);
         }
-        $newByApp = $this->newUuidUsersByApp($start, $end, $appId, $marketChannel, $umeng);
-        $registeredByApp = $this->registeredUsersByApp($start, $end, $appId, $marketChannel, $umeng);
+        $eventEnd = $cutoffTime !== null && $start->isSameDay($end) ? $end->copy()->setTimeFromTimeString($cutoffTime) : $end;
+        $newByApp = $this->newUuidUsersByApp($start, $eventEnd, $appId, $marketChannel, $umeng);
+        $registeredByApp = $this->registeredUsersByApp($start, $eventEnd, $appId, $marketChannel, $umeng);
         $activeByApp = $this->activeUsersByApp($start, $end, $appId, $marketChannel, $umeng);
 
         $appIds = array_values(array_unique(array_merge(
