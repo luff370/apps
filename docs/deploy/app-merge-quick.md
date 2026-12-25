@@ -1,6 +1,6 @@
 # 应用合并上线 · 极简版
 
-后端 `c679656`，管理前端 `1794dae`。按顺序分段执行，任一步报错就停止，保持停写。第 2、3 步只在一台服务器的新后端目录执行一次。
+后端须发布包含 `--verify-all` 的新版本（`c679656` 不支持），管理前端 `1794dae`。按顺序分段执行，任一步报错就停止，保持停写。第 2、3 步只在一台服务器的新后端目录执行一次。
 
 ## 1. 发布前准备与停写
 
@@ -24,21 +24,12 @@ php artisan migrate --force --path=database/migrations/2026_12_24_000001_add_pla
 
 ## 3. 合并两对应用
 
-正式命令要求传入生产同名账号清单。以下命令在同一个 Bash 会话执行。
+本次全部同名账号按已核实处理，包括新增同名和密码不同的账号。保留安卓 UID 和鸿蒙密码。账号由用户自填，同名可能属于不同人，合并后鸿蒙密码可访问双方数据。
 
 ```bash
-D=$(mktemp -d)
-echo "$D"
-php artisan app:merge 10074 10056 --dry-run --export="$D/10074.json"
-php artisan app:merge 10072 10027 --dry-run --export="$D/10072.json"
-vi "$D/10074.json" "$D/10072.json"
-```
-
-仅将已确认归属的记录改为 `"verified": true`，其他字段不动。空清单保留 `[]`。有未确认账号时暂停。先执行第一批，成功后再执行第二批。
-
-```bash
-php artisan app:merge 10074 10056 --execute --review="$D/10074.json"
-php artisan app:merge 10072 10027 --execute --review="$D/10072.json"
+set -e
+php artisan app:merge 10074 10056 --execute --verify-all
+php artisan app:merge 10072 10027 --execute --verify-all
 ```
 
 ## 4. 切换版本并恢复服务

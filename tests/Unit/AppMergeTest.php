@@ -91,6 +91,28 @@ class AppMergeTest extends TestCase
         return [['verified' => true] + $plan['conflicts'][0]];
     }
 
+    public function test_verify_all_merges_current_pairs_without_a_file(): void
+    {
+        DB::table('users')->insert(['id' => 4, 'app_id' => 10027, 'account' => 'other',
+            'password' => 'test-4', 'uuid' => 'device-4']);
+        $this->artisan('app:merge 10072 10027 --execute --verify-all')->assertSuccessful();
+        $this->assertDatabaseHas('users', ['id' => 1, 'password' => 'test-2']);
+        $this->assertDatabaseHas('users', ['id' => 4, 'password' => 'test-3']);
+        $this->assertDatabaseHas('app_merge_batches', ['state' => 'active']);
+    }
+
+    public function test_verify_all_requires_explicit_execution_and_preserves_preflight_checks(): void
+    {
+        foreach (['--execute', '--verify-all', '--execute --verify-all --review=x',
+            '--execute --verify-all --dry-run', '--execute --verify-all --export=x'] as $flags) {
+            $this->artisan("app:merge 10072 10027 $flags")->assertFailed();
+        }
+        DB::table('users')->where('id', 2)->update(['balance' => 1]);
+        $this->artisan('app:merge 10072 10027 --execute --verify-all')->assertFailed();
+        $this->assertDatabaseCount('app_merge_batches', 0);
+        $this->assertDatabaseHas('users', ['id' => 1, 'password' => 'test-1']);
+    }
+
     public function test_reviewed_pair_keeps_harmony_password_and_can_round_trip(): void
     {
         $before = AppMergeJournal::digest(10072, 10027);

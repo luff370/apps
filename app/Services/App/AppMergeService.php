@@ -27,12 +27,16 @@ class AppMergeService
     }
 
     /** 在一个事务内合并一对应用。提交后旧客户端才切换到主应用，返回用于回滚的批次号。 */
-    public function execute(int $source, int $target, array $review): int
+    public function execute(int $source, int $target, array $review, bool $verifyAll = false): int
     {
-        return DB::transaction(function () use ($source, $target, $review) {
+        return DB::transaction(function () use ($source, $target, $review, $verifyAll) {
             $plan = $this->planner->inspect($source, $target, true);
             if ($plan['issues']) {
                 throw new RuntimeException(implode('；', $plan['issues']));
+            }
+            // 批量确认只使用本次事务锁定的同名记录，仍保留上面的所有预检。
+            if ($verifyAll) {
+                $review = array_map(fn ($pair) => ['verified' => true] + $pair, $plan['conflicts']);
             }
             // 锁定数据后重新核对清单，防止预检后账号归属或需归档的档案数量发生变化。
             $verified = collect($review)->keyBy('source');
