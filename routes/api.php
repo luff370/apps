@@ -18,7 +18,9 @@ $deviceEnv = ['device_env_risk'];
 // 支付回调、同步跳转：来自微信/支付宝/苹果，不解密 Device-Env。
 Route::prefix('payment')->group(function (\Illuminate\Routing\Router $route) {
     $route->post('/wechat/{id}/notify', 'PayCallbackController@wechatNotify');
+    // 固定回调必须写在带 ID 的路由前面。签约、解约和应用网关都打到这个地址。
     $route->post('/alipay/notify', 'PayCallbackController@alipayNotify');
+    // 普通支付宝支付继续使用支付配置自己的回调地址，不影响已上线的单次支付。
     $route->post('/alipay/{id}/notify', 'PayCallbackController@alipayNotify');
     $route->post('/apple/notify', 'PayCallbackController@appleNotify');
     $route->get('/return', 'PaymentController@payReturn');

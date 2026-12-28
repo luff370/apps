@@ -9,7 +9,7 @@ class AlipayAgreementRenew extends Command
 {
     protected $signature = 'alipay:agreement-renew';
 
-    protected $description = 'Deduct due Alipay auto-renew agreements';
+    protected $description = '对到期的支付宝签约协议发起续费扣款';
 
     public function handle(AlipayAgreementService $service): int
     {

@@ -44,6 +44,7 @@ class Kernel extends ConsoleKernel
 
         // 每天1:00执行订阅用户状态检测定时任务
         $schedule->command('subscriptions:check')->dailyAt('01:00');
+        // 支付宝续费只能在 7:00 到 22:00 扣款，失败后在当天再试两次。
         $schedule->command('alipay:agreement-renew')->dailyAt('10:00');
         $schedule->command('alipay:agreement-renew')->dailyAt('16:00');
         $schedule->command('alipay:agreement-renew')->dailyAt('20:00');

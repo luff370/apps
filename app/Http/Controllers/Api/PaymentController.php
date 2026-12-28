@@ -145,12 +145,14 @@ class PaymentController extends Controller
                             'total_amount' => $order['member_price'],
                         ];
                         $agreementService = app(AlipayAgreementService::class);
+                        // 自动续费目前只接了支付宝 App 支付并签约，H5 仍只能买非订阅商品。
                         if ($agreementService->isSubscribeOrder($order) && $payType !== Payment::PAY_TYPE_APP) {
                             throw new ApiException('自动续费请使用支付宝 App 支付');
                         }
                         $payClient = Payment::getAlipayClientByType($order['app_id'], $payType, $orderNo);
                         switch ($payType) {
                             case Payment::PAY_TYPE_APP:
+                                // 订阅订单走支付并签约；普通订单继续走原来的 App 支付。
                                 $payString = $agreementService->isSubscribeOrder($order)
                                     ? $agreementService->appPay($order)
                                     : $payClient->app($payParams)->getBody()->getContents();

@@ -9,11 +9,13 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('system_payments', function (Blueprint $table) {
+            // 商家扣款场景码。为空时下单使用 INDUSTRY|DEFAULT_SCENE。
             $table->string('alipay_sign_scene', 64)->nullable()->after('mch_root_cert');
         });
 
         Schema::create('alipay_agreements', function (Blueprint $table) {
             $table->id();
+            // app_id 是业务应用 ID，alipay_app_id 是支付宝 AppID，两者不是同一个值。
             $table->unsignedInteger('app_id')->index();
             $table->unsignedInteger('user_id')->index();
             $table->unsignedInteger('product_id')->default(0);
@@ -21,7 +23,9 @@ return new class extends Migration
             $table->string('alipay_app_id', 32)->index();
             $table->string('first_order_no', 64)->index();
             $table->string('renew_order_no', 64)->nullable()->index();
+            // 记录已经推进过下次扣款日的订单，避免支付通知重复到达时多加一个周期。
             $table->string('last_advanced_order_no', 64)->nullable();
+            // external_agreement_no 由本系统生成；agreement_no 在签约成功通知里返回。
             $table->string('external_agreement_no', 32)->unique();
             $table->string('agreement_no', 64)->nullable()->unique();
             $table->string('sign_scene', 64)->default('INDUSTRY|DEFAULT_SCENE');

@@ -276,6 +276,10 @@ class PayCallbackController extends Controller
     }
 
     /**
+     * 支付宝异步通知。
+     * 不传 $id 时走固定地址 /api/payment/alipay/notify，按报文里的 app_id 选证书，处理支付、签约和解约。
+     * 传入支付配置 ID 时，普通支付仍按原逻辑处理；如果旧地址收到签约或解约通知，也交给签约服务。
+     *
      * @throws AdminException
      */
     public function alipayNotify($id = null)
@@ -299,6 +303,7 @@ class PayCallbackController extends Controller
             $data = $alipay->callback($raw); // 自动验签并解析参数
             $payload = method_exists($data, 'all') ? $data->all() : (array) $data;
 
+            // 带支付配置 ID 的旧回调只处理普通支付，保持原有单次支付逻辑。
             if ($id && empty($payload['notify_type']) && !empty($payload['trade_status'])) {
                 if (!in_array($payload['trade_status'], ['TRADE_SUCCESS', 'TRADE_FINISHED'])) {
                     Log::warning("支付宝支付状态异常：{$payload['trade_status']}");

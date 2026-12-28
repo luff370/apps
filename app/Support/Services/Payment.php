@@ -199,6 +199,10 @@ class Payment
         return self::tidyAlipayConfig($paymentInfo);
     }
 
+    /**
+     * 支付并签约、续费扣款、应用网关共用的固定回调。
+     * 地址跟 APP_URL 走，线上必须是支付宝能访问的 HTTPS 地址。
+     */
     public static function alipayNotifyUrl(): string
     {
         return url('/api/payment/alipay/notify');

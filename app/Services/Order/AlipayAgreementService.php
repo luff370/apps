@@ -23,20 +23,28 @@ use Yansongda\Pay\Plugin\Alipay\V2\ResponsePlugin;
 use Yansongda\Pay\Plugin\Alipay\V2\StartPlugin;
 use Yansongda\Pay\Plugin\Alipay\V2\VerifySignaturePlugin;
 
+/**
+ * 支付宝商家扣款：支付并签约、签约/解约通知、到期续费扣款。
+ * 普通支付宝 App 支付不走这里。
+ */
 class AlipayAgreementService
 {
+    /** 商家扣款默认场景码。后台支付通道未填写时使用。 */
     public const DEFAULT_SIGN_SCENE = 'INDUSTRY|DEFAULT_SCENE';
 
     public function __construct(private PaymentService $paymentService)
     {
     }
 
+    /** 会员商品开启自动订阅后，下单会把订单 type 记为自动续费。 */
     public function isSubscribeOrder(MemberOrder $order): bool
     {
         return (int) $order->type === MemberOrder::TYPE_SUBSCRIBE;
     }
 
     /**
+     * 生成 App 支付并签约的订单串。客户端仍按普通支付宝 App 支付拉起 pay_string。
+     *
      * @throws ApiException
      */
     public function appPay(MemberOrder $order): string
@@ -60,6 +68,9 @@ class AlipayAgreementService
         $notifyUrl = Payment::alipayNotifyUrl();
         $client = Payment::getAlipayClientByType($order->app_id, Payment::PAY_TYPE_APP, $order->order_no);
 
+        // 外层 product_code 必须是 App 支付的 QUICK_MSECURITY_PAY。
+        // 商家扣款产品码 GENERAL_WITHHOLDING 只能放在 agreement_sign_params 里。
+        // notify_url 和 sign_notify_url 都指向固定回调，避免同一支付宝 AppID 被多个业务应用共用时对不上支付配置 ID。
         $payString = $client->pay([
             StartPlugin::class,
             AppPayPlugin::class,
@@ -71,7 +82,7 @@ class AlipayAgreementService
             'out_trade_no' => $order->order_no,
             'total_amount' => $order->member_price,
             'subject' => '会员订购',
-            'product_code' => 'GENERAL_WITHHOLDING',
+            'product_code' => 'QUICK_MSECURITY_PAY',
             '_notify_url' => $notifyUrl,
             'agreement_sign_params' => [
                 'product_code' => 'GENERAL_WITHHOLDING',
@@ -96,6 +107,9 @@ class AlipayAgreementService
     }
 
     /**
+     * 处理固定回调。通知是明文，调用方必须先按 app_id 选证书并验签。
+     * 签约、解约看 notify_type；支付成功看 trade_status 和 out_trade_no。
+     *
      * @param array<string, mixed> $payload
      */
     public function handleNotify(array $payload): void
@@ -136,6 +150,9 @@ class AlipayAgreementService
         $this->advanceAfterPaid($orderNo);
     }
 
+    /**
+     * 扣到期协议。支付宝要求在北京时间 7:00 到 22:00 之间发起，并且只处理扣款日当天和前一天。
+     */
     public function renewDueAgreements(): array
     {
         $hour = (int) now()->format('G');
@@ -173,6 +190,8 @@ class AlipayAgreementService
     }
 
     /**
+     * 把商品扣款周期转成支付宝周期。按天扣款时周期不能小于 7 天，所以周订阅按 7 天计。
+     *
      * @return array{period_type: string, period: int}
      *
      * @throws ApiException
@@ -190,6 +209,7 @@ class AlipayAgreementService
         };
     }
 
+    /** 计算下次扣款日。按自然月时日期不能超过 28 号，避免有的月份没有对应日期。 */
     public function executeDate(string $periodType, int $period, ?Carbon $from = null): string
     {
         $from = ($from ?: now())->copy();
@@ -204,6 +224,7 @@ class AlipayAgreementService
         return $date->toDateString();
     }
 
+    /** 续费金额优先用 renewal_price，未填时回退到商品售价。 */
     public function renewalAmount(MemberProduct $product): float
     {
         $renewal = (float) $product->renewal_price;
@@ -212,6 +233,8 @@ class AlipayAgreementService
     }
 
     /**
+     * 支付宝限制：单笔续费不超过 100 元，首期实付不能低于续费金额的三分之一。
+     *
      * @throws ApiException
      */
     public function assertAmounts(float $firstAmount, float $renewalAmount): void
@@ -256,6 +279,7 @@ class AlipayAgreementService
             $signScene = self::DEFAULT_SIGN_SCENE;
         }
 
+        // 商户签约号必须唯一，且只能是字母和数字，最长 32 位。订单号本身是数字，前面加 A。
         $agreement = AlipayAgreement::query()->firstOrNew([
             'external_agreement_no' => 'A' . $order->order_no,
         ]);
@@ -333,6 +357,7 @@ class AlipayAgreementService
         $agreement->save();
     }
 
+    /** 首期或续费支付成功后，把下次扣款日往后推一个周期。同一订单号只推进一次。 */
     private function advanceAfterPaid(string $orderNo): void
     {
         $agreement = AlipayAgreement::query()
@@ -366,6 +391,7 @@ class AlipayAgreementService
     /**
      * @throws ApiException
      */
+    /** 用已保存的 agreement_no 发起本期扣款。失败原因写回协议，留给下一次定时任务重试。 */
     private function deduct(AlipayAgreement $agreement): void
     {
         $firstOrder = MemberOrder::query()->where('order_no', $agreement->first_order_no)->first();
@@ -417,6 +443,7 @@ class AlipayAgreementService
             $locked = AlipayAgreement::query()->where('id', $agreement->id)->lockForUpdate()->first();
             if ($locked->renew_order_no) {
                 $existing = MemberOrder::query()->where('order_no', $locked->renew_order_no)->first();
+                // 同一周期扣款失败时复用未支付订单，避免重复生成订单号。
                 if ($existing && $existing->pay_status !== MemberOrder::PAY_STATUS_PAID) {
                     return $existing;
                 }
