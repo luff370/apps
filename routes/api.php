@@ -18,6 +18,7 @@ $deviceEnv = ['device_env_risk'];
 // 支付回调、同步跳转：来自微信/支付宝/苹果，不解密 Device-Env。
 Route::prefix('payment')->group(function (\Illuminate\Routing\Router $route) {
     $route->post('/wechat/{id}/notify', 'PayCallbackController@wechatNotify');
+    $route->post('/alipay/notify', 'PayCallbackController@alipayNotify');
     $route->post('/alipay/{id}/notify', 'PayCallbackController@alipayNotify');
     $route->post('/apple/notify', 'PayCallbackController@appleNotify');
     $route->get('/return', 'PaymentController@payReturn');

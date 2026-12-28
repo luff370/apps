@@ -47,6 +47,7 @@ class SystemPayment extends Model
         'public_key',
         'mch_public_cert',
         'mch_root_cert',
+        'alipay_sign_scene',
         'wechat_public_key_id',
         'wechat_public_key',
         'amount',

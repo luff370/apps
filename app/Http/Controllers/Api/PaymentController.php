@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use App\Exceptions\ApiException;
 use App\Support\Services\Payment;
 use App\Support\Services\WechatMiniSession;
+use App\Services\Order\AlipayAgreementService;
 use App\Services\Order\PaymentService;
 use App\Services\Order\WechatVirtualOrderService;
 use Illuminate\Support\Facades\Log;
@@ -143,10 +144,16 @@ class PaymentController extends Controller
                             'subject' => '会员订购',
                             'total_amount' => $order['member_price'],
                         ];
+                        $agreementService = app(AlipayAgreementService::class);
+                        if ($agreementService->isSubscribeOrder($order) && $payType !== Payment::PAY_TYPE_APP) {
+                            throw new ApiException('自动续费请使用支付宝 App 支付');
+                        }
                         $payClient = Payment::getAlipayClientByType($order['app_id'], $payType, $orderNo);
                         switch ($payType) {
                             case Payment::PAY_TYPE_APP:
-                                $payString = $payClient->app($payParams)->getBody()->getContents();
+                                $payString = $agreementService->isSubscribeOrder($order)
+                                    ? $agreementService->appPay($order)
+                                    : $payClient->app($payParams)->getBody()->getContents();
 
                                 return $this->success([
                                     'pay_string' => $payString,

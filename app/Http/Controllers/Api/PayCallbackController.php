@@ -13,6 +13,7 @@ use App\Models\SubscriptionOrder;
 use App\Support\Services\Payment;
 use App\Exceptions\AdminException;
 use Illuminate\Support\Facades\Log;
+use App\Services\Order\AlipayAgreementService;
 use App\Services\Order\PaymentService;
 use App\Services\Order\SubscriptionOrderService;
 
@@ -277,33 +278,42 @@ class PayCallbackController extends Controller
     /**
      * @throws AdminException
      */
-    public function alipayNotify($id)
+    public function alipayNotify($id = null)
     {
         Log::info("AlipayNotify data:", request()->all());
 
-        $config = Payment::getAlipayConfigByPaymentId($id);
+        $raw = request()->except(['s']);
+        try {
+            $config = $id
+                ? Payment::getAlipayConfigByPaymentId($id)
+                : Payment::getAlipayConfigByAlipayAppId((string) ($raw['app_id'] ?? ''));
+        } catch (\Exception $e) {
+            Log::error('Alipay Notify Error:', ['message' => $e->getMessage()]);
+
+            return response('fail', 400);
+        }
+
         $alipay = Pay::alipay(Payment::tidyForPayConfig('alipay', $config));
 
         try {
-            $raw = request()->except(['s']);
             $data = $alipay->callback($raw); // 自动验签并解析参数
-            // Log::info('AlipayNotify:', $data->toArray());
+            $payload = method_exists($data, 'all') ? $data->all() : (array) $data;
 
-            // 验证支付状态
-            if (!in_array($data['trade_status'], ['TRADE_SUCCESS', 'TRADE_FINISHED'])) {
-                Log::warning("支付宝支付状态异常：{$data['trade_status']}");
+            if ($id && empty($payload['notify_type']) && !empty($payload['trade_status'])) {
+                if (!in_array($payload['trade_status'], ['TRADE_SUCCESS', 'TRADE_FINISHED'])) {
+                    Log::warning("支付宝支付状态异常：{$payload['trade_status']}");
 
-                return response()->json(['message' => 'Invalid trade_status'], 400);
+                    return response()->json(['message' => 'Invalid trade_status'], 400);
+                }
+
+                $this->service->paySuccessful($payload['out_trade_no'], $payload['trade_no'], $payload['total_amount'], $config);
+
+                return $alipay->success();
             }
 
-            $orderNo = $data['out_trade_no'];
-            $tradeNo = $data['trade_no'];
-            $totalAmount = $data['total_amount'];
+            app(AlipayAgreementService::class)->handleNotify($payload);
 
-            // 处理订单逻辑
-            $this->service->paySuccessful($orderNo, $tradeNo, $totalAmount, $config);
-
-            return $alipay->success(); // 响应支付宝成功
+            return $alipay->success();
         } catch (\Exception $e) {
             Log::error('Alipay Notify Error:', ['message' => $e->getMessage()]);
 

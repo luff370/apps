@@ -170,6 +170,40 @@ class Payment
         return self::tidyAlipayConfig($paymentInfo);
     }
 
+    /**
+     * 固定回调按通知里的支付宝 AppID 取证书。同一 AppID 可挂多个业务应用。
+     *
+     * @throws AdminException
+     */
+    public static function getAlipayConfigByAlipayAppId(string $alipayAppId): array
+    {
+        $paymentInfo = AppPayment::query()->with('payment')
+            ->where('pay_channel', self::PAY_CHANNEL_ALIPAY)
+            ->where('mch_id', $alipayAppId)
+            ->where('status', true)
+            ->orderByDesc('id')
+            ->first();
+
+        if (empty($paymentInfo)) {
+            $paymentInfo = AppPayment::query()->with('payment')
+                ->where('pay_channel', self::PAY_CHANNEL_ALIPAY)
+                ->where('mch_id', $alipayAppId)
+                ->orderByDesc('id')
+                ->first();
+        }
+
+        if (empty($paymentInfo) || empty($paymentInfo->payment)) {
+            throw new AdminException('支付宝配置信息获取失败');
+        }
+
+        return self::tidyAlipayConfig($paymentInfo);
+    }
+
+    public static function alipayNotifyUrl(): string
+    {
+        return url('/api/payment/alipay/notify');
+    }
+
     public static function tidyForPayConfig(string $type, array $config)
     {
         $payConfig = config("pay");
