@@ -57,7 +57,7 @@ class AppMergeService
                 'created_at' => now(), 'updated_at' => now(),
             ]);
             $journal = new AppMergeJournal($batch);
-            $this->moveUsers($plan, $journal, $batch, $target);
+            $this->moveUsers($plan, $journal, $batch, $source, $target);
             $this->moveRelated($plan['pairs'], $journal, $source, $target);
             $this->movePlatform($journal, $source, $target);
             DB::table('app_merge_batches')->where('id', $batch)->update([
@@ -69,7 +69,7 @@ class AppMergeService
     }
 
     /** 迁移鸿蒙用户，按核实清单合并同名账号并记录新旧 UID 对应关系。 */
-    private function moveUsers(array $plan, AppMergeJournal $journal, int $batch, int $target): void
+    private function moveUsers(array $plan, AppMergeJournal $journal, int $batch, int $source, int $target): void
     {
         $reviews = collect($plan['conflicts'])->keyBy('source');
         foreach ($plan['users'] as $user) {
@@ -77,15 +77,15 @@ class AppMergeService
             DB::table('app_merge_users')->insert([
                 'batch_id' => $batch, 'source_user_id' => $user->id, 'target_user_id' => $to,
             ]);
-            // 游客和无同名冲突的用户保留原 UID。已核实的同名账号使用安卓 UID 和鸿蒙密码。
+            // 游客和无同名冲突的用户保留原 UID。同名账号保留鸿蒙 UID 和鸿蒙密码，原登录态继续可用。
             if ($to === $user->id) {
                 $journal->change('users', $user, ['app_id' => (string) $target]);
                 continue;
             }
-            $primary = $plan['targets'][$to];
+            $retired = $plan['targets'][$to];
             $archiveCount = $reviews->get($user->id)['archive_android_count'];
             if ($archiveCount > 0) {
-                // 先将原安卓档案存入可恢复的日志，再迁入鸿蒙档案。
+                // 超额时先把原安卓档案存入可恢复的日志，鸿蒙档案留在保留账号上。
                 $rows = DB::table('user_profile')->where('app_id', $target)->where('user_id', $to)
                     ->orderBy('id')->lockForUpdate()->get();
                 if ($rows->count() !== $archiveCount) {
@@ -95,31 +95,34 @@ class AppMergeService
                     $journal->archiveProfile($row);
                 }
             }
-            // 不重新生成密码；双方原会话由批次校验作废。源用户留在归档应用，禁止登录。
-            $journal->change('users', $primary, ['password' => $user->password, 'token' => '']
-                + AppMergePlan::membership($primary, $user));
-            $journal->change('users', $user, ['is_del' => 1, 'status' => '0', 'token' => '', 'is_vip' => 0]);
+            // 鸿蒙用户改挂主应用并合并权益，密码和 UID 不变。冲突的安卓用户移出主应用并停用，避免同名登录命中旧账号。
+            $journal->change('users', $user, ['app_id' => (string) $target] + AppMergePlan::membership($retired, $user));
+            $journal->change('users', $retired, [
+                'app_id' => (string) $source, 'is_del' => 1, 'status' => '0', 'token' => '', 'is_vip' => 0,
+            ]);
         }
     }
 
     /** 按用户映射迁移档案、订单等关联数据，兼容只有用户 ID 的表。 */
     private function moveRelated(array $pairs, AppMergeJournal $journal, int $source, int $target): void
     {
+        // 同名账号保留鸿蒙 UID，关联数据从安卓 UID 改挂到鸿蒙 UID。
+        $retired = array_flip($pairs);
         foreach (self::RELATED as $table => $uid) {
             $userOnly = in_array($table, self::USER_ONLY, true);
             $query = DB::table($table);
             if ($userOnly) {
-                $query->whereIn($uid, array_keys($pairs));
+                $query->whereIn($uid, array_keys($retired));
             } else {
                 $query->where('app_id', $source);
                 if ($uid) {
-                    $query->orWhere(fn ($q) => $q->where('app_id', $target)->whereIn($uid, array_keys($pairs)));
+                    $query->orWhere(fn ($q) => $q->where('app_id', $target)->whereIn($uid, array_keys($retired)));
                 }
             }
             foreach ($query->lockForUpdate()->orderBy('id')->get() as $row) {
                 $values = $userOnly ? [] : ['app_id' => $target];
-                if ($uid && isset($pairs[$row->$uid])) {
-                    $values[$uid] = $pairs[$row->$uid];
+                if ($uid && isset($retired[$row->$uid])) {
+                    $values[$uid] = $retired[$row->$uid];
                 }
                 // 旧鸿蒙 app/info 仍读取原 ID 下的默认值，只有具体渠道的配置随业务迁移。
                 if (in_array($table, ['system_config', 'system_config_tab'], true)

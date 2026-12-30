@@ -53,14 +53,9 @@ class AppIdentity
         return null;
     }
 
-    /** 仅为同名合并后保留的账号返回批次号，供登录校验识别合并前签发的旧令牌。 */
+    /** 同名合并保留鸿蒙 UID，合并前签发的鸿蒙令牌继续有效，这里不再按批次作废。 */
     public static function sessionBatch(int $appId, int $userId): ?int
     {
-        $batch = self::batch($appId);
-        if ($batch && DB::table('app_merge_users')->where('batch_id', $batch)
-            ->where('target_user_id', $userId)->whereColumn('source_user_id', '<>', 'target_user_id')->exists()) {
-            return $batch;
-        }
         return null;
     }
 }

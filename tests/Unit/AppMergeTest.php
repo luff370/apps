@@ -79,7 +79,10 @@ class AppMergeTest extends TestCase
             DB::table('app_payments')->insert(['app_id' => $app]);
             DB::table('user_whitelist')->insert(['app_id' => $app]);
         }
-        DB::table('member_orders')->insert(['app_id' => 10072, 'user_id' => 2, 'pay_status' => 'paid']);
+        DB::table('member_orders')->insert([
+            ['app_id' => 10072, 'user_id' => 2, 'pay_status' => 'paid'],
+            ['app_id' => 10027, 'user_id' => 1, 'pay_status' => 'paid'],
+        ]);
         request()->headers->set('App-Id', '10072');
     }
 
@@ -96,8 +99,10 @@ class AppMergeTest extends TestCase
         DB::table('users')->insert(['id' => 4, 'app_id' => 10027, 'account' => 'other',
             'password' => 'test-4', 'uuid' => 'device-4']);
         $this->artisan('app:merge 10072 10027 --execute --verify-all')->assertSuccessful();
-        $this->assertDatabaseHas('users', ['id' => 1, 'password' => 'test-2']);
-        $this->assertDatabaseHas('users', ['id' => 4, 'password' => 'test-3']);
+        $this->assertDatabaseHas('users', ['id' => 2, 'app_id' => 10027, 'password' => 'test-2', 'is_del' => 0]);
+        $this->assertDatabaseHas('users', ['id' => 3, 'app_id' => 10027, 'password' => 'test-3', 'is_del' => 0]);
+        $this->assertDatabaseHas('users', ['id' => 1, 'is_del' => 1]);
+        $this->assertDatabaseHas('users', ['id' => 4, 'is_del' => 1]);
         $this->assertDatabaseHas('app_merge_batches', ['state' => 'active']);
     }
 
@@ -118,22 +123,30 @@ class AppMergeTest extends TestCase
         $before = AppMergeJournal::digest(10072, 10027);
         $service = app(AppMergeService::class);
         $old = Token::generate(['user_id' => 2]);
+        request()->headers->set('App-Id', '10027');
+        $androidOld = Token::generate(['user_id' => 1]);
+        request()->headers->set('App-Id', '10072');
         $batch = $service->execute(10072, 10027, $this->review());
         $this->assertSame('10027', ClientRequestContext::appId());
         $this->assertSame('10072', ClientRequestContext::rawAppId());
         $this->assertSame('hongmeng', ClientRequestContext::platform());
-        $this->assertDatabaseHas('users', ['id' => 1, 'password' => 'test-2']);
+        $this->assertDatabaseHas('users', ['id' => 2, 'app_id' => 10027, 'password' => 'test-2', 'is_del' => 0]);
+        $this->assertDatabaseHas('users', ['id' => 1, 'app_id' => 10072, 'is_del' => 1, 'status' => 0]);
         $this->assertDatabaseHas('users', ['id' => 3, 'app_id' => 10027]);
-        $this->assertDatabaseHas('member_orders', ['user_id' => 1, 'source_app_id' => 10072, 'app_id' => 10027, 'platform' => 'hongmeng']);
-        $this->assertSame(2, DB::table('user_profile')->where('user_id', 1)->count());
+        $this->assertDatabaseHas('member_orders', ['user_id' => 2, 'source_app_id' => 10072, 'app_id' => 10027, 'platform' => 'hongmeng']);
+        $this->assertDatabaseHas('member_orders', ['user_id' => 2, 'source_app_id' => 10027, 'app_id' => 10027, 'platform' => 'android']);
+        $this->assertSame(2, DB::table('user_profile')->where('user_id', 2)->count());
         $this->assertDatabaseHas('user_whitelist', ['app_id' => 10027, 'platform' => 'hongmeng']);
         $this->assertDatabaseHas('app_payments', ['app_id' => 10027, 'platform' => 'android']);
+        $this->assertSame(2, Token::verify($old)['user_id']);
+        request()->headers->set('App-Id', '10027');
         try {
-            Token::verify($old);
-            $this->fail('旧登录态未失效');
+            Token::verify($androidOld);
+            $this->fail('已停用的安卓同名账号仍可使用旧登录态');
         } catch (\App\Exceptions\AuthException $e) {
             $this->assertStringContainsString('登录失效', $e->getMessage());
         }
+        request()->headers->set('App-Id', '10072');
         $this->assertSame($service->rollback($batch, false), $service->rollback($batch, true));
         $this->assertSame($before, AppMergeJournal::digest(10072, 10027));
         $this->assertSame('10072', ClientRequestContext::appId());
@@ -147,7 +160,7 @@ class AppMergeTest extends TestCase
         $review = $this->review();
         $this->assertSame(1, $review[0]['archive_android_count']);
         $batch = $service->execute(10072, 10027, $review);
-        $this->assertSame(['device-2'], DB::table('user_profile')->where('user_id', 1)->pluck('uuid')->all());
+        $this->assertSame(['device-2'], DB::table('user_profile')->where('user_id', 2)->pluck('uuid')->all());
         $service->rollback($batch, true);
         $this->assertSame($before, AppMergeJournal::digest(10072, 10027));
     }
@@ -180,7 +193,7 @@ class AppMergeTest extends TestCase
             $this->assertStringContainsString('恢复后数据与合并前不一致', $e->getMessage());
         }
         $this->assertSame('10027', ClientRequestContext::appId());
-        $this->assertDatabaseHas('member_orders', ['user_id' => 1, 'app_id' => 10027]);
+        $this->assertDatabaseHas('member_orders', ['user_id' => 2, 'app_id' => 10027]);
     }
 
     public function test_new_archive_blocks_rollback(): void

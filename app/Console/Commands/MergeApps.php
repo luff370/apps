@@ -41,7 +41,7 @@ class MergeApps extends Command
                 }
                 $review = [];
                 if ($verifyAll) {
-                    $this->warn('本批次全部同名账号将合并，保留安卓 UID 和鸿蒙密码。');
+                    $this->warn('本批次全部同名账号将合并，保留鸿蒙 UID 和鸿蒙密码。');
                 } else {
                     if (!is_file($path) || !is_readable($path)) {
                         throw new RuntimeException('核实清单不可读');
@@ -55,7 +55,7 @@ class MergeApps extends Command
 
             $plan = DB::transaction(fn () => $planner->inspect($source, $target));
             $this->table(array_keys($plan['summary']), [array_values($plan['summary'])]);
-            $this->line('预览模式，未写入数据库。合并同名账号时保留安卓 UID 和鸿蒙密码。');
+            $this->line('预览模式，未写入数据库。合并同名账号时保留鸿蒙 UID 和鸿蒙密码。');
             foreach ($plan['issues'] as $issue) {
                 $this->error($issue);
             }
