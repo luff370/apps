@@ -4,7 +4,6 @@ namespace App\Support\Services;
 
 use Yansongda\Pay\Pay;
 use App\Models\AppPayment;
-use App\Models\SystemPayment;
 use App\Exceptions\ApiException;
 use App\Exceptions\AdminException;
 
@@ -22,40 +21,10 @@ class Payment
 
     const PAY_TYPE_CONTACT = 'contact';
 
-    public static function getWechatConfigs(): array
-    {
-        $configs = [];
-        $payments = SystemPayment::query()->where('type', SystemPayment::PayTypeWechat)->where('is_enable', true)->get();
-        foreach ($payments as $payment) {
-            $configs[$payment['mch_id']] = [
-                'mch_id' => $payment['mch_id'],
-                'mch_secret_key' => $payment['api_key'],
-                'mch_secret_cert' => str_replace(['-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----', "\n"], '', $payment['private_key']),
-                'mch_public_cert_path' => storage_path() . $payment['mch_public_cert'],
-                'mp_app_id' => '',
-                'mini_app_id' => '',
-            ];
-        }
-
-        $appPayments = AppPayment::query()->where('pay_type', SystemPayment::PayTypeWechat)->where('status', true)->get();
-        foreach ($appPayments as $appPayment) {
-            switch ($appPayment['app_type']) {
-                case 'h5':
-                case 'wechat':
-                    $configs[$appPayment['mch_id']]['mp_app_id'] = $appPayment['pay_app_id'];
-                    break;
-                case 'mini':
-                    $configs[$appPayment['mch_id']]['mini_app_id'] = $appPayment['pay_app_id'];
-                    break;
-            }
-        }
-
-        return ['wechat' => $configs];
-    }
-
     private static function tidyWechatConfig($paymentInfo, $orderNo = ''): array
     {
         return [
+            'business_app_id' => $paymentInfo['app_id'],
             'mch_id' => $paymentInfo['mch_id'],
             'mch_secret_key' => $paymentInfo['payment']['api_key'],
             'mch_secret_cert' => str_replace(['-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----', "\n"], '', $paymentInfo['payment']['private_key']),
@@ -89,29 +58,14 @@ class Payment
     }
 
     /**
-     * @throws ApiException
-     */
-    public static function getWechatConfigByType($payType, $appId, $orderNo = ''): array
-    {
-        $paymentInfo = AppPayment::query()->with('payment')
-            ->where('pay_channel', 'wechat')
-            ->where('pay_type', $payType)
-            ->where('app_id', $appId)
-            ->where('status', true)
-            ->first();
-        if (empty($paymentInfo)) {
-            throw new ApiException('微信配置信息获取失败');
-        }
-
-        return self::tidyWechatConfig($paymentInfo, $orderNo);
-    }
-
-    /**
+     * 微信通知按回调地址中的配置 ID 验签，停用通道后仍需处理历史订单。
+     *
      * @throws ApiException
      */
     public static function getWechatConfigByPaymentId($paymentId): array
     {
         $paymentInfo = AppPayment::query()->with('payment')
+            ->where('pay_channel', 'wechat')
             ->where('id', $paymentId)
             ->first();
 
@@ -125,6 +79,7 @@ class Payment
     private static function tidyAlipayConfig($paymentInfo, $orderNo = ''): array
     {
         return [
+            'business_app_id' => $paymentInfo['app_id'],
             'mch_id' => $paymentInfo['mch_id'],
             'app_id' => $paymentInfo['pay_app_id'],
             'app_secret_cert' => $paymentInfo['payment']['private_key'],
@@ -138,28 +93,11 @@ class Payment
         ];
     }
 
-    /**
-     * @throws ApiException
-     */
-    public static function getAlipayConfigByType($type, $appId, $orderNo = ''): array
-    {
-        $paymentInfo = AppPayment::query()->with('payment')
-            ->where('pay_channel', 'alipay')
-            ->where('pay_type', $type)
-            ->where('app_id', $appId)
-            ->where('status', true)
-            ->first();
-
-        if (empty($paymentInfo)) {
-            throw new ApiException('支付宝配置信息获取失败');
-        }
-
-        return self::tidyAlipayConfig($paymentInfo, $orderNo);
-    }
-
+    /** 支付宝通知沿用原配置 ID，避免应用合并后按主应用误选其他商户。 */
     public static function getAlipayConfigByPaymentId($paymentId): array
     {
         $paymentInfo = AppPayment::query()->with('payment')
+            ->where('pay_channel', 'alipay')
             ->where('id', $paymentId)
             ->first();
 
@@ -172,6 +110,7 @@ class Payment
 
     /**
      * 固定回调按通知里的支付宝 AppID 取证书。同一 AppID 可挂多个业务应用。
+     * 这里只用于验签。入账时还要按订单所属业务应用取配置，不能直接用这条记录的 business_app_id。
      *
      * @throws AdminException
      */
@@ -208,6 +147,7 @@ class Payment
         return url('/api/payment/alipay/notify');
     }
 
+    /** 将回调所用的商户配置放入对应支付 SDK 的默认配置。 */
     public static function tidyForPayConfig(string $type, array $config)
     {
         $payConfig = config("pay");
@@ -224,32 +164,21 @@ class Payment
     }
 
     /**
+     * 直接使用下单时选中的支付宝通道，确保签名商户与订单记录一致。
+     *
      * @throws ApiException
      */
-    public static function getAlipayClientByType($appId, $type, $orderNo = ''): \Yansongda\Pay\Provider\Alipay
+    public static function getAlipayClient(AppPayment $channel, string $orderNo): \Yansongda\Pay\Provider\Alipay
     {
-        $payConfig = config("pay");
-        $config = self::getAlipayConfigByType($type, $appId, $orderNo);
-        $payConfig['alipay']['default'] = $config;
+        $config = config('pay');
+        $config['alipay']['default'] = self::tidyAlipayConfig($channel, $orderNo);
 
-        // dd($config);
-
-        return Pay::alipay($payConfig);
+        return Pay::alipay($config);
     }
 
     /**
-     * @throws ApiException
-     */
-    public static function getWechatClientByType($appId, $type, $orderNo = ''): \Yansongda\Pay\Provider\Wechat
-    {
-        $payConfig = config("pay");
-        $config = self::getWechatConfigByType($type, $appId, $orderNo);
-        $payConfig['wechat']['default'] = $config;
-
-        return Pay::wechat($payConfig);
-    }
-
-    /**
+     * 用选定的微信通道和关联商户初始化 SDK，不再按支付类型重复查询。
+     *
      * @throws ApiException
      */
     public static function getWechatClient(AppPayment $paymentInfo, string $orderNo = ''): \Yansongda\Pay\Provider\Wechat
@@ -265,14 +194,5 @@ class Payment
         $payConfig['wechat']['default'] = self::tidyWechatConfig($paymentInfo, $orderNo);
 
         return Pay::wechat($payConfig);
-    }
-
-    public static function getPayUrl($channel, $payType, $appId)
-    {
-        return AppPayment::query()
-            ->where('pay_channel', $channel)
-            ->where('pay_type', $payType)
-            ->where('app_id', $appId)
-            ->value('return_url');
     }
 }

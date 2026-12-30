@@ -2,7 +2,7 @@
 
 namespace App\Support\Services;
 
-use App\Models\SystemApp;
+use App\Models\SystemAppPlatform;
 use App\Models\AppAgreement;
 
 /**
@@ -14,7 +14,7 @@ class AgreementUrlAliasService
     /** 算出该应用某类协议的 8 位路径别名。 */
     public function make(int $appId, string $packageName, string $type): string
     {
-        return $this->stableUrlAlias($this->identity($appId, $packageName, $type));
+        return $this->stableUrlAlias($this->identity(AppIdentity::protocolId($appId, $packageName), $packageName, $type));
     }
 
     /** 拼出可访问的协议 URL：{api_domain}/{alias}/{platform}。 */
@@ -32,7 +32,8 @@ class AgreementUrlAliasService
     /** 用别名反查是哪个应用的哪类协议；用于协议页路由。 */
     public function resolve(string $alias): ?array
     {
-        $apps = SystemApp::query()->where('is_del', 0)->get(['id', 'package_name']);
+        $apps = SystemAppPlatform::query()->whereHas('app', fn ($q) => $q->where('is_del', 0))
+            ->get(['app_id as id', 'package_name']);
         foreach ($apps as $app) {
             foreach (array_keys(AppAgreement::typesMap()) as $type) {
                 if ($this->make((int) $app['id'], (string) $app['package_name'], $type) === $alias) {

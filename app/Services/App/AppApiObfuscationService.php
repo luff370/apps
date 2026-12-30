@@ -9,6 +9,7 @@ use App\Dao\System\SystemApiInterfaceDao;
 use App\Exceptions\AdminException;
 use App\Services\Service;
 use App\Support\Services\DeviceEnvHeaderAliasService;
+use App\Support\Services\AppIdentity;
 
 /**
  * 应用 API 混淆后台服务。
@@ -29,11 +30,46 @@ class AppApiObfuscationService extends Service
      */
     public function listByApps(array $w): array
     {
-        $page=(int)request()->get('page',1); $limit=(int)request()->get('limit',15); $appsQuery=$this->appsDao->search(['keyword'=>$w['keyword']??'']);
-        $count=$appsQuery->count(); $apps=$appsQuery->with('merchant')->orderByDesc('id')->offset(($page-1)*$limit)->limit($limit)->get()->toArray(); $profiles=[];
-        foreach($this->dao->search()->whereIn('app_id',array_column($apps,'id'))->get()->toArray() as $profile){$profiles[(int)$profile['app_id']]=$profile;}
-        $list=array_map(function($app)use($profiles){$profile=$profiles[(int)$app['id']]??[];$image=$profile['image_url']??[];$merchant=$app['merchant']??[];return ['app_id'=>(int)$app['id'],'app_name'=>(string)($app['name']??''),'package_name'=>(string)($profile['package_name']??$app['package_name']??''),'enabled'=>(int)($profile['enabled']??0),'allow_plaintext_request'=>(int)($profile['allow_plaintext_request']??1),'image_url_enabled'=>(int)($profile['image_url_enabled']??($image['enabled']??0)),'image_path_alias_enabled'=>(int)($profile['image_path_alias_enabled']??($image['path_alias_enabled']??0)),'image_domain'=>$this->profileImageDomain($profile,$merchant),'api_domain'=>$this->profileApiDomain($profile,$merchant),'merchant_image_domain'=>(string)($merchant['image_domain']??''),'merchant_api_domain'=>(string)($merchant['api_domain']??''),'profile_id'=>(int)($profile['id']??0)];},$apps);
-        return ['list'=>$list,'count'=>$count];
+        $page = max(1, (int) request()->get('page', 1));
+        $limit = max(1, (int) request()->get('limit', 15));
+        $keyword = trim((string) ($w['keyword'] ?? ''));
+        $query = \App\Models\SystemAppPlatform::query()
+            ->whereHas('app', fn ($q) => $q->where('is_del', 0));
+        if ($keyword !== '') {
+            $query->where(function ($q) use ($keyword) {
+                $q->where('package_name', 'like', "%{$keyword}%")
+                    ->orWhereHas('app', fn ($app) => $app->where('name', 'like', "{$keyword}%"));
+                if (ctype_digit($keyword)) {
+                    $q->orWhere('app_id', (int) $keyword);
+                }
+            });
+        }
+        $count = $query->count();
+        $rows = $query->with('app.merchant')->orderByDesc('app_id')->orderBy('id')
+            ->forPage($page, $limit)->get();
+        $profiles = $this->dao->search()->whereIn('app_id', $rows->map(fn ($row) => AppIdentity::protocolId($row->app_id, $row->package_name)))->get()
+            ->keyBy(fn ($row) => $row->app_id . '|' . $row->package_name);
+        $list = [];
+        foreach ($rows as $row) {
+            $profile = $profiles->get(AppIdentity::protocolId($row->app_id, $row->package_name) . '|' . $row->package_name)?->toArray() ?? [];
+            $image = $profile['image_url'] ?? [];
+            $merchant = $row->app->merchant?->toArray() ?? [];
+            $list[] = [
+                'app_id' => (int) $row->app_id,
+                'app_name' => $row->app->name,
+                'package_name' => $row->package_name,
+                'enabled' => (int) ($profile['enabled'] ?? 0),
+                'allow_plaintext_request' => (int) ($profile['allow_plaintext_request'] ?? 1),
+                'image_url_enabled' => (int) ($profile['image_url_enabled'] ?? $image['enabled'] ?? 0),
+                'image_path_alias_enabled' => (int) ($profile['image_path_alias_enabled'] ?? $image['path_alias_enabled'] ?? 0),
+                'image_domain' => $this->profileImageDomain($profile, $merchant),
+                'api_domain' => $this->profileApiDomain($profile, $merchant),
+                'merchant_image_domain' => (string) ($merchant['image_domain'] ?? ''),
+                'merchant_api_domain' => (string) ($merchant['api_domain'] ?? ''),
+                'profile_id' => (int) ($profile['id'] ?? 0),
+            ];
+        }
+        return ['list' => $list, 'count' => $count];
     }
 
     /**
@@ -91,7 +127,7 @@ class AppApiObfuscationService extends Service
         if ($responseMap === []) $responseMap = $shortMaps['response_key_map'];
         $imageUrl = (array) config('api_obfuscation.profiles.default.image_url', []);
         $save = ['enabled'=>intval($d['enabled']??0),'encrypt_request'=>intval($d['encrypt_request']??0),'encrypt_response'=>intval($d['encrypt_response']??0),'allow_plaintext_request'=>intval($d['allow_plaintext_request']??1),'image_url_enabled'=>intval($d['image_url_enabled']??0),'image_path_alias_enabled'=>intval($d['image_path_alias_enabled']??0),'image_domain'=>$imageDomain,'api_domain'=>$apiDomain,'request_key_map'=>$requestMap,'response_key_map'=>$responseMap,'protocol'=>['encrypt_request'=>(bool)($d['encrypt_request']??0),'encrypt_response'=>(bool)($d['encrypt_response']??0),'allow_plaintext_request'=>(bool)($d['allow_plaintext_request']??1),'payload_field'=>(string)($d['payload_field']??'payload'),'sign_field'=>(string)($d['sign_field']??'sign'),'timestamp_field'=>(string)($d['timestamp_field']??'ts'),'nonce_field'=>(string)($d['nonce_field']??'nonce'),'version_field'=>(string)($d['version_field']??'ver')],'security'=>['timestamp_window_seconds'=>intval($d['timestamp_window_seconds']??300),'nonce_ttl_seconds'=>intval($d['nonce_ttl_seconds']??300)],'crypto'=>['cipher'=>(string)($d['cipher']??'AES-256-CBC'),'key'=>(string)($d['crypto_key']??''),'iv'=>(string)($d['crypto_iv']??''),'sign_key'=>(string)($d['crypto_sign_key']??'')],'image_url'=>['enabled'=>(bool)($d['image_url_enabled']??0),'path_alias_enabled'=>(bool)($d['image_path_alias_enabled']??0),'domain'=>$imageDomain,'path_prefixes'=>(array)($imageUrl['path_prefixes']??[])]];
-        $p ? $this->dao->update($p['id'], $save) : $this->dao->save(array_merge(['app_id'=>$appId,'package_name'=>$pkg], $save));
+        $p ? $this->dao->update($p['id'], $save) : $this->dao->save(array_merge(['app_id'=>AppIdentity::protocolId($appId,$pkg),'package_name'=>$pkg], $save));
         $p = $this->findProfile($appId, $pkg); if ($p) $this->refreshRouteAliases((int)$p['id']); return $this->getProfile($appId, $pkg);
     }
 
@@ -255,7 +291,8 @@ class AppApiObfuscationService extends Service
         $shortMaps = $this->defaultShortMaps();
         $rule=(string)($d['map_rule']??'short');
         if($rule==='stable'){
-            $profile=['app_id'=>(int)($d['app_id']??0),'package_name'=>(string)($d['package_name']??'')];
+            $package = (string) ($d['package_name'] ?? '');
+            $profile = ['app_id' => AppIdentity::protocolId((int) ($d['app_id'] ?? 0), $package), 'package_name' => $package];
             return [
                 'request_key_map'=>$this->stableParamsMap([['key'=>'page'],['key'=>'limit'],['key'=>'keywords'],['key'=>'uuid'],['key'=>'token']],$profile,'request'),
                 'response_key_map'=>$this->stableParamsMap([['key'=>'status'],['key'=>'msg'],['key'=>'data']],$profile,'response'),
@@ -325,7 +362,7 @@ class AppApiObfuscationService extends Service
         return (new DeviceEnvHeaderAliasService())->make((int) ($profile['app_id'] ?? 0), (string) ($profile['package_name'] ?? ''));
     }
 
-    private function findProfile(int $appId,string $pkg){return $this->dao->search(['app_id'=>$appId,'package_name'=>$pkg])->first();}
+    private function findProfile(int $appId,string $pkg){return $this->dao->search(['app_id'=>AppIdentity::protocolId($appId,$pkg),'package_name'=>$pkg])->first();}
     private function appWithMerchant(int $appId):array{return $appId>0?($this->appsDao->newQuery()->with('merchant')->find($appId)?->toArray()??[]):[];}
     private function merchantForProfile(array $profile):array{$app=$this->appWithMerchant((int)($profile['app_id']??0));return (array)($app['merchant']??[]);}
 
@@ -440,7 +477,7 @@ class AppApiObfuscationService extends Service
     }
 
     /** 没有混淆配置时先插入一条关闭状态的记录，再生成别名。 */
-    private function ensureProfile(int $appId,string $pkg){return $this->findProfile($appId,$pkg)?:$this->dao->save(['app_id'=>$appId,'package_name'=>$pkg,'enabled'=>0,'protocol'=>config('api_obfuscation.profiles.default.protocol',[]),'security'=>config('api_obfuscation.profiles.default.security',[]),'crypto'=>config('api_obfuscation.profiles.default.crypto',[]),'image_url'=>config('api_obfuscation.profiles.default.image_url',[]),'route_aliases'=>[]]);}
+    private function ensureProfile(int $appId,string $pkg){return $this->findProfile($appId,$pkg)?:$this->dao->save(['app_id'=>AppIdentity::protocolId($appId,$pkg),'package_name'=>$pkg,'enabled'=>0,'protocol'=>config('api_obfuscation.profiles.default.protocol',[]),'security'=>config('api_obfuscation.profiles.default.security',[]),'crypto'=>config('api_obfuscation.profiles.default.crypto',[]),'image_url'=>config('api_obfuscation.profiles.default.image_url',[]),'route_aliases'=>[]]);}
 
     /** 把当前别名表写回 profile.route_aliases，给旧逻辑和缓存用。 */
     private function refreshRouteAliases(int $pid):void{$this->dao->update($pid,['route_aliases'=>$this->buildRouteAliasesByProfile($pid)]);}

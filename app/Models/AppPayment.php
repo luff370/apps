@@ -44,7 +44,18 @@ class AppPayment extends Model
         'virtual_config',
     ];
 
+    /** 保留当前平台与通用通道，优先使用平台专属配置。 */
+    public function scopeForPlatform(Builder $query, ?string $platform): Builder
+    {
+        if (!\Illuminate\Support\Facades\Schema::hasColumn('app_payments', 'platform')) {
+            return $query;
+        }
+        return $query->whereIn('platform', ['all', $platform ?: 'all'])
+            ->orderByRaw("CASE WHEN platform = 'all' THEN 1 ELSE 0 END");
+    }
+
     protected $fillable = [
+        'platform',
         'pay_app_id',
         'app_secret',
         'mini_original_id',
@@ -122,6 +133,29 @@ class AppPayment extends Model
         }
 
         return trim($version);
+    }
+
+    /** 列表和下单共用。每种支付渠道和类型只保留当前版本可用的最高优先级配置。 */
+    public static function available(int $appId, ?string $platform, ?string $version): \Illuminate\Support\Collection
+    {
+        return self::query()->where('app_id', $appId)->where('status', true)
+            ->forPlatform($platform)->orderByDesc('sort')->orderByDesc('id')->get()
+            ->filter(fn (self $row) => self::visibleForVersion($row->support_version, $version))
+            ->unique(fn (self $row) => [$row->pay_channel, $row->pay_type]);
+    }
+
+    /** 小程序预下单缺少原客户端请求头时，沿用拉起小程序时选定的微信商户。 */
+    public static function miniPrepayChannel(MemberOrder $order): ?self
+    {
+        $query = self::query()->where('app_id', $order->app_id)->where('status', true)
+            ->where('pay_channel', self::PayChannelWechat)->where('pay_type', self::PayTypeMini);
+        if ($order->mch_id && $order->pay_type === self::PayChannelWechat && $order->pay_source === self::PayTypeMini) {
+            $query->where('mch_id', $order->mch_id);
+        } else {
+            $query->forPlatform(null);
+        }
+
+        return $query->orderByDesc('sort')->orderByDesc('id')->first();
     }
 
     public function scopeWechatVirtual(Builder $query): Builder

@@ -50,7 +50,8 @@ class CommonController extends Controller
     {
         // logger()->info('请求信息：',['header'=>$request->headers, 'body'=>$request->all()]);
 
-        $packageName = $this->getAppPackageName();
+        $packageName = $this->getAppPackageName()
+            ?? (\App\Models\SystemAppPlatform::forClient($this->getAppId(), null, \App\Support\Services\ClientRequestContext::platform())['package_name'] ?? '');
         $agreementRoot = $obfuscationService->effectiveApiDomainRoot($this->getAppId(), $packageName);
         $agreementRoot = $agreementRoot !== '' ? $agreementRoot : null;
         // 用户数
@@ -63,7 +64,8 @@ class CommonController extends Controller
         $data['account_deletion'] = url('account-deletion/' . $packageName);
 
         // 应用基础配置(后期应用已废弃此配置项)
-        $sysConfig = SystemConfigService::getAppConfigs($this->getAppId());
+        $rawId = (int) \App\Support\Services\ClientRequestContext::rawAppId() ?: (int) $this->getAppId();
+        $sysConfig = SystemConfigService::getAppConfigs($rawId);
         if (!empty($sysConfig)) {
             $data = array_merge($data, $sysConfig);
         }
@@ -75,9 +77,18 @@ class CommonController extends Controller
         }
 
         // 应用渠道版本配置(具有最高优先级、会覆盖基础配置)
-        $appConfig = AppConfigService::getConfigsByAppIdChannelVersion($this->getAppId(), $this->getMarketChannel(), $this->getAppVersion());
+        $appConfig = AppConfigService::getConfigsByAppIdChannelVersion($this->getAppId(), $this->getMarketChannel(), $this->getAppVersion(), $rawId);
         if (!empty($appConfig)) {
             $data = array_merge($data, $appConfig);
+        }
+
+        if ($rawId !== (int) $this->getAppId()) {
+            $data = array_replace($data, array_intersect_key($appInfo ?? [], array_flip(['contact_type', 'contact_email', 'contact_number'])));
+        }
+
+        // 渠道参数不能重新打开已停用的平台。
+        if (isset($appInfo['is_enable']) && !$appInfo['is_enable']) {
+            $data['is_enable'] = 0;
         }
 
         // 字符类型数值转换为int类型

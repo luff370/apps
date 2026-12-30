@@ -27,6 +27,7 @@ class PaymentController extends Controller
     {
         $list = AppPayment::query()
             ->where("app_id", $this->getAppId())
+            ->forPlatform($this->getPlatform())
             ->orderBy('sort', 'desc')
             ->get();
 
@@ -40,39 +41,11 @@ class PaymentController extends Controller
      */
     public function availableChannels(): \Illuminate\Http\JsonResponse
     {
-        $appId = $this->getAppId();
-
-        $payments = AppPayment::query()
-            ->where('app_id', $appId)
-            ->where('status', true)
-            ->orderBy('sort', 'desc')
-            ->orderBy('id', 'desc')
-            ->get([
-                'id',
-                'pay_channel',
-                'pay_type',
-                'pay_app_id',
-                'mini_original_id',
-                'mch_id',
-                'support_version',
-            ]);
-
+        $payments = AppPayment::available($this->getAppId(), $this->getPlatform(), $this->getAppVersion());
         $channelsMap = AppPayment::payChannelMap();
         $typesMap = AppPayment::payTypeMap();
-        $clientVersion = $this->getAppVersion();
-
-        $seen = [];
         $list = [];
         foreach ($payments as $payment) {
-            $key = $payment->pay_channel . '_' . $payment->pay_type;
-            if (!AppPayment::visibleForVersion($payment->support_version, $clientVersion)) {
-                continue;
-            }
-            if (isset($seen[$key])) {
-                continue;
-            }
-            $seen[$key] = true;
-
             $item = [
                 'pay_channel' => $payment->pay_channel,
                 'pay_channel_name' => $channelsMap[$payment->pay_channel] ?? '',
@@ -102,15 +75,14 @@ class PaymentController extends Controller
         $orderType = $request->get('order_type');
         $payChannel = $request->get('pay_channel');
         $payType = $request->get('pay_type');
-        $supportedPayTypes = [
-            Payment::PAY_TYPE_APP,
-            Payment::PAY_TYPE_H5,
-            Payment::PAY_TYPE_MINI,
-            Payment::PAY_TYPE_CONTACT
-        ];
-
-        if (!in_array($payType, $supportedPayTypes, true)) {
-            return $this->fail('未开通的支付类型：' . $payType);
+        $types = [Payment::PAY_TYPE_APP, Payment::PAY_TYPE_H5, Payment::PAY_TYPE_MINI];
+        $supported = match ($payChannel) {
+            Payment::PAY_CHANNEL_WX => [...$types, Payment::PAY_TYPE_CONTACT],
+            Payment::PAY_CHANNEL_ALIPAY => $types,
+            default => [],
+        };
+        if (!in_array($payType, $supported, true)) {
+            return $this->fail('未开通的支付渠道');
         }
 
         switch ($orderType) {
@@ -131,11 +103,18 @@ class PaymentController extends Controller
                     throw new ApiException("订单金额不能小于0.01元");
                 }
 
-                $order->pay_type = $payChannel;
-                $order->pay_source = $payType;
-                $order->save();
-
-                // $redirect_url = url('/payment/return') . "?order_id={$order_id}&type=wechat";
+                // 微信联系人由应用关联的启用二维码独立管理，不依赖支付商户配置。
+                if ($payType === Payment::PAY_TYPE_CONTACT) {
+                    return $this->payByWechatContact($order);
+                }
+                $channel = AppPayment::available($order->app_id, $this->getPlatform(), $this->getAppVersion())
+                    ->where('pay_channel', $payChannel)->firstWhere('pay_type', $payType);
+                if (!$channel?->payment) {
+                    throw new ApiException('未开通的支付渠道');
+                }
+                if ($payChannel !== Payment::PAY_CHANNEL_WX || $payType !== Payment::PAY_TYPE_MINI) {
+                    $order->startPayment($payChannel, $payType, $channel->mch_id);
+                }
 
                 switch ($payChannel) {
                     case Payment::PAY_CHANNEL_ALIPAY: // 支付宝支付
@@ -149,12 +128,13 @@ class PaymentController extends Controller
                         if ($agreementService->isSubscribeOrder($order) && $payType !== Payment::PAY_TYPE_APP) {
                             throw new ApiException('自动续费请使用支付宝 App 支付');
                         }
-                        $payClient = Payment::getAlipayClientByType($order['app_id'], $payType, $orderNo);
+                        // 使用本次下单选中的通道，避免应用合并后按业务应用误选其他平台商户。
+                        $payClient = Payment::getAlipayClient($channel, $orderNo);
                         switch ($payType) {
                             case Payment::PAY_TYPE_APP:
-                                // 订阅订单走支付并签约；普通订单继续走原来的 App 支付。
+                                // 订阅订单走支付并签约，并沿用这次选中的通道；普通订单继续走原来的 App 支付。
                                 $payString = $agreementService->isSubscribeOrder($order)
-                                    ? $agreementService->appPay($order)
+                                    ? $agreementService->appPay($order, $channel)
                                     : $payClient->app($payParams)->getBody()->getContents();
 
                                 return $this->success([
@@ -176,9 +156,6 @@ class PaymentController extends Controller
                         return $this->fail('未开通的支付宝支付类型：' . $payType);
                         break;
                     case Payment::PAY_CHANNEL_WX:
-                        if ($payType === Payment::PAY_TYPE_CONTACT) {
-                            return $this->payByWechatContact($order);
-                        }
 
                         $payParams = [
                             'out_trade_no' => $orderNo,
@@ -190,13 +167,13 @@ class PaymentController extends Controller
                         ];
                         switch ($payType) {
                             case Payment::PAY_TYPE_APP:
-                                $payClient = Payment::getWechatClientByType($order['app_id'], $payType, $orderNo);
+                                $payClient = Payment::getWechatClient($channel, $orderNo);
 
                                 return $this->callWechatPay($payClient, 'app', $payParams);
                             case Payment::PAY_TYPE_H5:
-                                $payClient = Payment::getWechatClientByType($order['app_id'], $payType, $orderNo);
+                                $payClient = Payment::getWechatClient($channel, $orderNo);
                                 $payDomain = rtrim(
-                                    Payment::getPayUrl(Payment::PAY_CHANNEL_WX, $payType, $order['app_id'])
+                                    $channel->return_url
                                         ?: config('app.url'),
                                     '/'
                                 );
@@ -222,7 +199,7 @@ class PaymentController extends Controller
                                     'pay_domain' => $payDomain,
                                 ]);
                             case Payment::PAY_TYPE_MINI:
-                                return $this->payByWechatMini($order, (string) $request->get('code', ''));
+                                return $this->payByWechatMini($order, (string) $request->get('code', ''), $channel);
                         }
 
                         return $this->fail('未开通的微信支付类型：' . $payType);
@@ -261,7 +238,8 @@ class PaymentController extends Controller
         $orderNo = $request->get('order_no');
         // $orderType = $request->get('order_type');
 
-        $order = MemberOrder::Query()->select(['pay_status'])->where('order_no', $orderNo)->first();
+        $order = MemberOrder::Query()->select(['pay_status'])->where('order_no', $orderNo)
+            ->where('app_id', $this->getAppId())->first();
         if (!$order) {
             return $this->fail('订单不存在');
         }
@@ -318,6 +296,7 @@ class PaymentController extends Controller
             $link = $virtualOrders->urlLink($order, $envVersion);
         } else {
             $channel = $this->miniPaymentChannel($order);
+            $order->startPayment(Payment::PAY_CHANNEL_WX, Payment::PAY_TYPE_MINI, $channel->mch_id);
             $link = WechatMiniSession::urlLink((string) $channel->pay_app_id, (string) $channel->app_secret, $order->order_no, $envVersion);
         }
 
@@ -326,15 +305,11 @@ class PaymentController extends Controller
 
     private function miniPaymentChannel(MemberOrder $order): AppPayment
     {
-        $paymentInfo = AppPayment::query()
-            ->with('payment')
-            ->where('pay_channel', Payment::PAY_CHANNEL_WX)
-            ->where('pay_type', Payment::PAY_TYPE_MINI)
-            ->where('app_id', $order->app_id)
-            ->where('status', true)
-            ->orderByDesc('sort')
-            ->orderByDesc('id')
-            ->first();
+        $platform = $this->getPlatform();
+        $paymentInfo = $platform
+            ? AppPayment::available($order->app_id, $platform, $this->getAppVersion())
+                ->where('pay_channel', Payment::PAY_CHANNEL_WX)->firstWhere('pay_type', Payment::PAY_TYPE_MINI)
+            : AppPayment::miniPrepayChannel($order);
         if (empty($paymentInfo) || empty($paymentInfo->payment)) {
             Log::warning('微信小程序支付未找到通道', [
                 'order_no' => $order->order_no,
@@ -384,13 +359,13 @@ class PaymentController extends Controller
     /**
      * @throws ApiException
      */
-    private function payByWechatMini(MemberOrder $order, string $code)
+    private function payByWechatMini(MemberOrder $order, string $code, ?AppPayment $paymentInfo = null)
     {
         if ($order->pay_source === MemberOrder::PAY_SOURCE_WECHAT_VIRTUAL) {
             throw new ApiException('请使用小程序虚拟支付');
         }
 
-        $paymentInfo = $this->miniPaymentChannel($order);
+        $paymentInfo ??= $this->miniPaymentChannel($order);
         $miniAppId = trim((string) $paymentInfo->pay_app_id);
         $secret = trim((string) $paymentInfo->app_secret);
         $certRelative = (string) ($paymentInfo->payment->mch_public_cert ?? '');
@@ -446,9 +421,7 @@ class PaymentController extends Controller
             'openid' => $this->maskOpenid($openid),
         ]);
 
-        $order->pay_type = Payment::PAY_CHANNEL_WX;
-        $order->pay_source = Payment::PAY_TYPE_MINI;
-        $order->save();
+        $order->startPayment(Payment::PAY_CHANNEL_WX, Payment::PAY_TYPE_MINI, $paymentInfo->mch_id);
 
         $payParams = [
             'out_trade_no' => $order->order_no,
@@ -523,6 +496,7 @@ class PaymentController extends Controller
             return $this->fail('暂无可用的微信联系人');
         }
 
+        $order->startPayment(Payment::PAY_CHANNEL_WX, Payment::PAY_TYPE_CONTACT, '0');
         return $this->success([
             'pay_channel' => Payment::PAY_CHANNEL_WX,
             'pay_channel_name' => '微信支付',

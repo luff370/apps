@@ -2,7 +2,7 @@
 
 namespace App\Support\Services;
 
-use App\Models\SystemApp;
+use App\Models\SystemAppPlatform;
 use Illuminate\Support\Facades\File;
 
 /**
@@ -27,10 +27,9 @@ class AppPackageMap
         }
 
         try {
-            $id = SystemApp::query()
+            $id = SystemAppPlatform::query()->whereHas('app', fn ($query) => $query->where('is_del', 0))
                 ->where('package_name', $packageName)
-                ->where('is_del', 0)
-                ->value('id');
+                ->orderByDesc('app_id')->value('app_id');
         } catch (\Throwable $exception) {
             return null;
         }
@@ -41,20 +40,19 @@ class AppPackageMap
     public static function rebuild(): int
     {
         $map = [];
-        SystemApp::query()
-            ->where('is_del', 0)
+        SystemAppPlatform::query()->whereHas('app', fn ($query) => $query->where('is_del', 0))
             ->where('package_name', '!=', '')
-            ->orderBy('id')
-            ->get(['id', 'package_name'])
+            ->orderBy('app_id')
+            ->get(['app_id', 'package_name'])
             ->each(function ($row) use (&$map) {
                 $packageName = trim((string) $row['package_name']);
                 if ($packageName !== '') {
-                    $map[$packageName] = (int) $row['id'];
+                    $map[$packageName] = (int) $row['app_id'];
                 }
             });
 
         $export = var_export($map, true);
-        File::put(config_path('app_package_map.php'), <<<PHP
+        File::replace(config_path('app_package_map.php'), <<<PHP
 <?php
 
 /**

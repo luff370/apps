@@ -186,7 +186,7 @@ class VersionPlanService extends Service
         }
 
         return DB::transaction(function () use ($appId, $data, $remarkDraftKey) {
-            $platform = SystemApp::query()->find($appId)?->platform;
+            $platform = SystemApp::planPlatform($appId);
             $isWeb = $platform === SystemApp::PLATFORM_WEB;
             if (!$isWeb && (empty($data['tasks']) || !is_array($data['tasks']))) {
                 throw new AdminException('请至少添加一个渠道任务');
@@ -293,7 +293,7 @@ class VersionPlanService extends Service
         }
 
         return DB::transaction(function () use ($source) {
-            $platform = SystemApp::query()->find($source->app_id)?->platform;
+            $platform = SystemApp::planPlatform($source->app_id);
             $tasks = $platform === SystemApp::PLATFORM_WEB ? [] : $source->tasks;
             if ($platform === SystemApp::PLATFORM_MINI_PROGRAM) {
                 $this->validateMiniProgramTasks($source->tasks->toArray());

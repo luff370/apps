@@ -3,6 +3,7 @@
 namespace App\Support\Utils;
 
 use App\Models\User;
+use App\Support\Services\AppIdentity;
 use App\Exceptions\AuthException;
 use App\Support\Services\ClientRequestContext;
 
@@ -21,12 +22,13 @@ class Token
 
     public static function generate(array $params, $token = ''): string
     {
+        $params['merge_batch'] = AppIdentity::sessionBatch((int) ClientRequestContext::appId(), (int) ($params['user_id'] ?? 0));
         $params['ita'] = time();
         $params['exp'] = time() + self::ttl;
 
         $params = json_encode($params);
         if (empty($token)) {
-            $token = md5($params);
+            $token = bin2hex(random_bytes(16));
         }
         cache()->put(self::cacheKey($token), $params, self::ttl);
 
@@ -59,17 +61,6 @@ class Token
     {
         $jsonData = cache(self::cacheKey($token));
         if (empty($jsonData)) {
-            $uuid = ClientRequestContext::uuid();
-            if (!empty($uuid)) {
-                $user = User::query()->select(['id', 'is_reg'])->where('uuid', $uuid)->where('is_del', 0)->first();
-                if (!empty($user)) {
-                    self::generate(['user_id' => $user['id'], 'login_way' => 'account', 'is_reg' => $user['is_reg']], $token);
-                    $jsonData = cache(self::cacheKey($token));
-                }
-            }
-        }
-
-        if (empty($jsonData)) {
             throw new AuthException('登录失效，请重新登录');
         }
 
@@ -79,8 +70,14 @@ class Token
         }
 
         $userId = (int) $data['user_id'];
+        $appId = (int) ClientRequestContext::appId();
+        if ($appId && (!User::query()->whereKey($userId)->where('app_id', $appId)
+            ->where('is_del', 0)->where('status', '1')->exists()
+            || ($data['merge_batch'] ?? null) !== AppIdentity::sessionBatch($appId, $userId))) {
+            throw new AuthException('登录失效，请重新登录');
+        }
         $revokedAt = (int) cache(self::revokeKey($userId));
-        // 后台注销会记下作废时间。不删缓存里的 token，避免缓存空了之后按 uuid 把会话又建回来。
+        // 后台注销或作废会话后，拒绝该时间之前签发的凭证。
         if ($revokedAt > 0 && (int) ($data['ita'] ?? 0) <= $revokedAt) {
             throw new AuthException('登录失效，请重新登录');
         }

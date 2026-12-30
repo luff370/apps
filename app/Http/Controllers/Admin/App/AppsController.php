@@ -29,7 +29,7 @@ class AppsController extends Controller
         ]);
         $where['is_del'] = 0;
         $where['pin_admin_app'] = true;
-        $data = $this->service->getAllByPage($where, ['*'], ['id' => 'desc'], ['merchant']);
+        $data = $this->service->getAllByPage($where, ['*'], ['id' => 'desc'], ['merchant', 'platforms:id,app_id,platform,package_name,is_enable']);
         $data['market_channels'] = SystemApp::marketChannelsMap();
 
         return $this->success($data);
@@ -104,6 +104,11 @@ class AppsController extends Controller
             $data['beian_hao'] = $beianHao;
         }
 
+        if (request()->has('platforms')) {
+            $data['platforms'] = request()->input('platforms');
+            // 渠道快照由版本规划更新，编辑平台时不要覆盖并发上架结果。
+            unset($data['markets']);
+        }
         $this->service->save($data);
 
         return $this->success('保存成功');
@@ -114,10 +119,14 @@ class AppsController extends Controller
      */
     public function show($id)
     {
-        $app = $this->service->getRow($id);
+        $app = $this->service->getRow($id, ['*'], ['platforms']);
         if ($app) {
             $app['platform_name'] = SystemApp::platformsMap()[$app->platform] ?? $app->platform;
-            $app['version_plan_channels'] = SystemApp::versionPlanChannels($app->platform);
+            $app['version_plan_channels'] = $app->planChannels();
+            foreach ($app->platforms as $row) {
+                $row->platform_name = SystemApp::platformsMap()[$row->platform] ?? $row->platform;
+                $row->account_deletion_url = url('account-deletion/' . $row->package_name);
+            }
         }
 
         return $this->success($app);

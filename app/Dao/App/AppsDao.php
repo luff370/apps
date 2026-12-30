@@ -31,13 +31,21 @@ class AppsDao extends BaseDao
         }
 
         if (!empty($where['platform'])) {
-            $query->where('platform', $where['platform']);
+            $query->where(function (Builder $query) use ($where) {
+                $query->where('platform', $where['platform']);
+                if (\Illuminate\Support\Facades\Schema::hasTable('system_app_platforms')) {
+                    $query->orWhereHas('platforms', fn (Builder $q) => $q->where('platform', $where['platform']));
+                }
+            });
         }
 
         if (!empty($where['keyword'])) {
             $query->where(function (Builder $query) use ($where) {
                 $query->where('name', 'like', "{$where['keyword']}%")
-                    ->orWhere('package_name', 'like', "{$where['keyword']}%");
+                    ->orWhereHas('platforms', fn (Builder $q) => $q->where('package_name', 'like', "%{$where['keyword']}%"));
+                if (ctype_digit((string) $where['keyword'])) {
+                    $query->orWhere('id', (int) $where['keyword']);
+                }
             });
         }
 

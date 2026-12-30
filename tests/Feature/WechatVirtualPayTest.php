@@ -151,9 +151,47 @@ class WechatVirtualPayTest extends TestCase
 
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]
+    public function test_virtual_platform_limits_new_payments_but_not_status_or_delivery(): void
+    {
+        $this->migrateVirtualPayments();
+        Schema::table('app_payments', fn (Blueprint $table) => $table->string('platform')->default('all'));
+        $channel = $this->createVirtualPaymentChannel(['platform' => 'android']);
+        $harmony = ['Platform' => 'hongmeng'] + $this->appHeaders;
+        $this->postJson('/api/payment/channels', [], $harmony)->assertJsonCount(0, 'data');
+        $this->postJson('/api/payment/channels', [], $this->appHeaders)->assertJsonPath('data.0.pay_type', 'mini_virtual');
+        $id = (string) Str::uuid();
+        $input = ['product_id' => 11, 'pay_type' => 'mini_virtual', 'request_id' => $id];
+        $blocked = '当前平台未开放微信虚拟支付';
+        $this->postJson('/api/member/order', $input, $harmony)->assertJsonPath('msg', $blocked);
+        $this->assertDatabaseCount('member_orders', 0);
+        $order = $this->order(11, $id);
+        $this->postJson(self::ROOT . 'order', $input, $harmony)->assertJsonPath('msg', $blocked);
+        foreach (['/api/payment/mini/url-link', self::ROOT . 'url-link'] as $url) {
+            $this->postJson($url, ['order_no' => $order['order_no']], $harmony)->assertJsonPath('msg', $blocked);
+        }
+        Http::fake(['https://api.weixin.qq.com/sns/jscode2session*' => Http::response([
+            'openid' => 'payer-openid', 'session_key' => 'test-session-key',
+        ])]);
+        $this->prepay($order);
+        // 原凭证只包含过期时间和签名。平台切换只限制新发起的请求。
+        [$expires] = explode('.', $order['payment_token']);
+        $this->assertSame($expires . '.' . hash_hmac('sha256',
+            "wechat_virtual_pay|{$order['order_no']}|{$expires}", app('encrypter')->getKey()), $order['payment_token']);
+        $channel->update(['platform' => 'hongmeng']);
+        $this->postJson('/api/member/order', $input, $this->appHeaders)->assertJsonPath('msg', $blocked);
+        $this->prepay($order);
+        $this->postJson(self::ROOT . 'status', $this->credentials($order))->assertJsonPath('status', 200);
+        $this->postJson(self::ROOT . 'order', $input, $harmony)->assertJsonPath('data.order_no', $order['order_no']);
+        $this->push($this->delivery($order, 'member_month'))->assertContent('success');
+        $this->assertDatabaseHas('member_orders', ['order_no' => $order['order_no'], 'pay_status' => 'paid']);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_admin_virtual_payment_requires_a_channel_and_confirmed_notification(): void
     {
         $this->migrateVirtualPayments();
+        Schema::table('app_payments', fn (Blueprint $table) => $table->string('platform')->default('all'));
         $this->withoutMiddleware([AdminAuthMiddleware::class, AdminLogMiddleware::class]);
         Schema::create('system_apps', fn (Blueprint $table) => $table->id());
         DB::table('system_apps')->insert(['id' => 501]);
@@ -170,6 +208,7 @@ class WechatVirtualPayTest extends TestCase
             'pay_app_id' => self::APP_ID,
             'mch_id' => '310000001',
             'support_version' => '2.0.0',
+            'platform' => 'android',
             'virtual_offer_id' => '87654321',
             'virtual_app_key' => 'configured-app-key',
             'virtual_app_secret' => 'configured-app-secret',
@@ -197,6 +236,7 @@ class WechatVirtualPayTest extends TestCase
         $this->assertStringNotContainsString('configured-app-secret', $payment->getRawOriginal('virtual_config'));
         $this->assertSame('configured-app-key', $payment->virtual_config['app_key']);
         $this->getJson('/admin/app/payment/' . $payment->id)
+            ->assertJsonPath('data.platform', 'android')
             ->assertJsonPath('data.virtual_offer_id', '87654321')
             ->assertJsonPath('data.mch_id', '310000001')
             ->assertJsonMissingPath('data.virtual_env')
@@ -230,11 +270,12 @@ class WechatVirtualPayTest extends TestCase
         $this->putJson('/admin/app/payment/' . $payment->id . '/set_status/0')->assertJsonPath('status', 200);
         $this->postJson('/api/payment/channels', [], ['App-Version' => '2.0.0'] + $this->appHeaders)->assertJsonCount(0, 'data');
         $edit = [
-            'id' => $payment->id, 'virtual_app_key' => '', 'virtual_app_secret' => '',
+            'id' => $payment->id, 'platform' => 'hongmeng', 'virtual_app_key' => '', 'virtual_app_secret' => '',
             'virtual_push_token' => '', 'virtual_push_aes_key' => '',
         ] + $input;
         $this->postJson('/admin/app/payment', $edit)->assertJsonPath('status', 200);
         $this->assertSame('configured-app-key', $payment->refresh()->virtual_config['app_key']);
+        $this->assertSame('hongmeng', $payment->platform);
         $this->assertFalse((bool) $payment->status);
         $this->getJson('/admin/app/payment/' . $payment->id)
             ->assertJsonMissingPath('data.virtual_push_token')
@@ -253,15 +294,43 @@ class WechatVirtualPayTest extends TestCase
 
     #[RunInSeparateProcess]
     #[PreserveGlobalState(false)]
+    public function test_unreadable_virtual_credentials_allow_basic_details_but_no_save_or_copy(): void
+    {
+        $this->migrateVirtualPayments();
+        $this->withoutMiddleware([AdminAuthMiddleware::class, AdminLogMiddleware::class]);
+        Schema::create('system_apps', fn (Blueprint $table) => $table->id());
+        DB::table('system_apps')->insert([['id' => 501], ['id' => 502]]);
+        $this->createSystemPaymentsTable();
+        DB::table('system_payments')->insert(['mch_id' => '310000001', 'type' => 'wechat', 'is_enable' => true]);
+        $payment = $this->createVirtualPaymentChannel(['status' => false]);
+        $other = new \Illuminate\Encryption\Encrypter(random_bytes(32), 'AES-256-CBC');
+        $ciphertext = $other->encryptString('{"offer_id":"87654321"}');
+        DB::table('app_payments')->where('id', $payment->id)->update(['virtual_config' => $ciphertext]);
+        $url = '/admin/app/payment/' . $payment->id;
+        $message = '虚拟支付配置无法解密，请核对当前环境的 APP_KEY 和原始配置';
+        $this->getJson($url)->assertJsonPath('status', 200)
+            ->assertJsonPath('data.id', $payment->id)->assertJsonPath('data.virtual_config_error', $message)
+            ->assertJsonMissingPath('data.virtual_config')->assertJsonMissingPath('data.virtual_offer_id')
+            ->assertJsonMissingPath('data.app_secret');
+        $this->postJson('/admin/app/payment', $payment->only(['id', 'app_id', 'pay_channel', 'pay_type', 'pay_app_id', 'mch_id'])
+            + ['virtual_offer_id' => '12345'])->assertJsonPath('msg', $message);
+        $this->postJson($url . '/copy', ['target_app_id' => 502])->assertJsonPath('msg', $message);
+        $this->assertSame($ciphertext, $payment->fresh()->getRawOriginal('virtual_config'));
+        $this->assertDatabaseMissing('app_payments', ['app_id' => 502]);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_admin_copies_virtual_payment_credentials_without_overwriting_or_exposing_them(): void
     {
         $this->migrateVirtualPayments();
+        Schema::table('app_payments', fn (Blueprint $table) => $table->string('platform')->default('all'));
         $this->withoutMiddleware([AdminAuthMiddleware::class, AdminLogMiddleware::class]);
         Schema::create('system_apps', fn (Blueprint $table) => $table->id());
         DB::table('system_apps')->insert([['id' => 501], ['id' => 502], ['id' => 503]]);
         $this->createSystemPaymentsTable();
         DB::table('system_payments')->insert(['mch_id' => '310000001', 'type' => 'wechat', 'is_enable' => true]);
-        $source = $this->createVirtualPaymentChannel(['support_version' => '2.6.6', 'sort' => 4, 'remark' => '原配置']);
+        $source = $this->createVirtualPaymentChannel(['platform' => 'android', 'support_version' => '2.6.6', 'sort' => 4, 'remark' => '原配置']);
         $existing = $this->createVirtualPaymentChannel([
             'app_id' => 503, 'pay_app_id' => 'wxfedcba9876543210', 'status' => false,
         ])->refresh();
@@ -276,7 +345,7 @@ class WechatVirtualPayTest extends TestCase
         $this->postJson($copyUrl, ['target_app_id' => 502])
             ->assertExactJson(['status' => 200, 'msg' => '复制成功，新配置默认停用', 'data' => null]);
         $copied = AppPayment::query()->wechatVirtual()->where('app_id', 502)->sole();
-        $copiedFields = ['pay_app_id', 'mch_id', 'support_version', 'sort', 'remark', 'notify_url'];
+        $copiedFields = ['platform', 'pay_app_id', 'mch_id', 'support_version', 'sort', 'remark', 'notify_url'];
         $this->assertSame($source->fresh()->only($copiedFields), $copied->only($copiedFields));
         $this->assertFalse((bool) $copied->status);
         $this->assertEquals($source->virtual_config, $copied->virtual_config);
@@ -542,7 +611,7 @@ class WechatVirtualPayTest extends TestCase
                 ->assertJsonPath('status', 200)
                 ->assertJsonMissingPath('data.payment_token')
                 ->json('data.order_no');
-            $config = ['pay_channel' => $channel, 'pay_type' => $type, 'mch_id' => '12345678'];
+            $config = ['business_app_id' => 501, 'pay_channel' => $channel, 'pay_type' => $type, 'mch_id' => '12345678'];
 
             $payments->paySuccessful($orderNo, 'test-trade', 6, $config);
             $payments->paySuccessful($orderNo, 'test-trade', 6, $config);
@@ -557,6 +626,261 @@ class WechatVirtualPayTest extends TestCase
         }
 
         $this->assertDatabaseCount('wechat_virtual_orders', 0);
+    }
+
+    #[TestWith([10027, 'android', 'wechat', 'h5'])]
+    #[TestWith([10027, 'hongmeng', 'alipay', 'app'])]
+    #[TestWith([10056, 'android', 'alipay', 'h5'])]
+    #[TestWith([10056, 'hongmeng', 'alipay', 'app'])]
+    public function test_platform_payment_selection_and_notifications(int $app, string $platform, string $channel, string $type): void
+    {
+        (require database_path('migrations/2026_12_24_000001_add_platform_to_member_orders.php'))->up();
+        Schema::table('app_payments', fn (Blueprint $table) => $table->string('platform')->default('all'));
+        DB::table('users')->where('id', 7)->update(['app_id' => $app]);
+        DB::table('member_orders')->insert([
+            'app_id' => $app, 'platform' => $platform, 'user_id' => 7, 'order_no' => 'bound',
+            'member_price' => 6, 'member_type' => 'month', 'quantity' => 1, 'version' => '2.0',
+            'pay_type' => $channel, 'pay_source' => $type, 'mch_id' => '123',
+        ]);
+        $other = $platform === 'android' ? 'hongmeng' : 'android';
+        foreach ([[$platform, '123', '1.0'], [$other, '456', null], [$platform, '789', '3.0'], ['all', '888', null]] as [$os, $merchant, $version]) {
+            DB::table('app_payments')->insert([
+                'app_id' => $app, 'platform' => $os, 'pay_channel' => $channel, 'pay_type' => $type,
+                'mch_id' => $merchant, 'support_version' => $version, 'status' => true, 'pay_app_id' => 'provider',
+            ]);
+        }
+        $order = MemberOrder::firstOrFail();
+        $this->assertSame('123', AppPayment::available($app, $platform, $order->version)->sole()->mch_id);
+        $this->assertSame('789', AppPayment::available($app, $platform, '3.0')->sole()->mch_id);
+        $this->assertSame('888', AppPayment::available($app, $platform, '0.9')->sole()->mch_id);
+        $service = app(PaymentService::class);
+        $config = ['business_app_id' => $app, 'platform' => $other, 'pay_channel' => $channel, 'pay_type' => $type, 'mch_id' => '123'];
+        foreach ([['business_app_id' => 501], ['mch_id' => ''], ['amount' => 5.99], ['amount' => 0]] as $change) {
+            try {
+                $service->paySuccessful('bound', 'trade', $change['amount'] ?? 6, $change + $config);
+                $this->fail('不匹配的通知不应入账');
+            } catch (\App\Exceptions\ApiException $e) {
+                $this->assertSame('unpaid', $order->refresh()->pay_status);
+                $this->assertFalse(User::find(7)->is_vip);
+            }
+        }
+        $service->paySuccessful('bound', 'trade', 6, $config);
+        $expiry = User::find(7)->overdue_time;
+        $this->assertTrue(User::find(7)->is_vip);
+        $service->paySuccessful('bound', 'trade', 6, $config);
+        $this->assertSame($expiry, User::find(7)->overdue_time);
+        $this->expectException(\App\Exceptions\ApiException::class);
+        $service->paySuccessful('bound', 'different', 6, $config);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    #[TestWith(['wechat', 'h5', 'android'])]
+    #[TestWith(['alipay', 'app', 'hongmeng'])]
+    public function test_async_route_uses_original_config_without_client_headers(string $provider, string $type, string $os): void
+    {
+        (require database_path('migrations/2026_12_24_000001_add_platform_to_member_orders.php'))->up();
+        Schema::table('app_payments', fn (Blueprint $table) => $table->string('platform')->default('all'));
+        Schema::create('system_payments', function (Blueprint $table) {
+            $table->id();
+            $table->string('mch_id');
+            $table->string('private_key');
+        });
+        DB::table('system_payments')->insert(['mch_id' => '123', 'private_key' => 'dummy']);
+        DB::table('app_payments')->insert([
+            'id' => 101, 'app_id' => 10027, 'platform' => $os, 'pay_channel' => $provider, 'pay_type' => $type,
+            'mch_id' => '123', 'status' => false, 'pay_app_id' => 'client',
+        ]);
+        DB::table('users')->where('id', 7)->update(['app_id' => 10027]);
+        DB::table('member_orders')->insert([
+            'app_id' => 10027, 'platform' => $os, 'user_id' => 7, 'order_no' => 'notify',
+            'member_price' => 6, 'member_type' => 'month', 'quantity' => 1, 'version' => '2.0',
+            'pay_type' => $provider, 'pay_source' => $type, 'mch_id' => '0',
+        ]);
+        $client = \Mockery::mock();
+        \Mockery::mock('alias:Yansongda\Pay\Pay')->shouldReceive($provider)->andReturn($client);
+        $payload = fn ($id) => $provider === 'wechat'
+            ? ['resource' => ['ciphertext' => ['trade_state' => 'SUCCESS', 'appid' => $id, 'mchid' => '123',
+                'out_trade_no' => 'notify', 'transaction_id' => 'txn', 'amount' => ['total' => 600]]]]
+            : ['trade_status' => 'TRADE_SUCCESS', 'app_id' => $id, 'out_trade_no' => 'notify',
+                'trade_no' => 'txn', 'total_amount' => '6.00'];
+        $responses = [$payload('wrong'), $payload('client'), $payload('client')];
+        if ($provider === 'wechat') {
+            $wrongMerchant = $payload('client');
+            $wrongMerchant['resource']['ciphertext']['mchid'] = '999';
+            array_unshift($responses, $wrongMerchant);
+        }
+        $client->shouldReceive('callback')->andReturn(...$responses);
+        $client->shouldReceive('success')->times($provider === 'wechat' ? 4 : 2)->andReturn('success');
+        $url = "/api/payment/$provider/101/notify";
+        Log::spy();
+        if ($provider === 'wechat') {
+            $this->post($url)->assertOk();
+            $this->assertDatabaseHas('member_orders', ['pay_status' => 'paid', 'trade_no' => 'txn']);
+            Log::shouldHaveReceived('error')->with('微信通知商户或应用不匹配', [
+                'payment_id' => '101', 'order_no' => 'notify', 'expected_app_id' => 'client',
+                'actual_app_id' => 'client', 'expected_mch_id' => '123', 'actual_mch_id' => '999',
+            ])->once();
+            $this->post($url)->assertOk();
+            Log::shouldHaveReceived('error')->with('微信通知商户或应用不匹配', [
+                'payment_id' => '101', 'order_no' => 'notify', 'expected_app_id' => 'client',
+                'actual_app_id' => 'wrong', 'expected_mch_id' => '123', 'actual_mch_id' => '123',
+            ])->once();
+        }
+        $this->post($url)->assertOk()->assertSee('success');
+        if ($provider === 'alipay') {
+            Log::shouldHaveReceived('error')->with('支付宝通知应用不匹配', [
+                'payment_id' => '101', 'order_no' => 'notify',
+                'expected_app_id' => 'client', 'actual_app_id' => 'wrong',
+            ])->once();
+        }
+        $this->assertDatabaseHas('member_orders', ['pay_status' => 'paid', 'pay_price' => 6, 'trade_no' => 'txn']);
+        $expiry = User::find(7)->overdue_time;
+        $this->post($url)->assertOk();
+        $this->assertSame($expiry, User::find(7)->overdue_time);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    #[TestWith([null])]
+    #[TestWith(['android'])]
+    #[TestWith(['hongmeng'])]
+    public function test_payment_request_uses_the_selected_merchant(?string $platform): void
+    {
+        (require database_path('migrations/2026_12_24_000001_add_platform_to_member_orders.php'))->up();
+        Schema::table('app_payments', fn (Blueprint $table) => $table->string('platform')->default('all'));
+        Schema::create('system_payments', function (Blueprint $table) {
+            $table->id();
+            $table->string('mch_id');
+        });
+        DB::table('system_payments')->insert(['mch_id' => '123']);
+        DB::table('member_orders')->insert([
+            'app_id' => 501, 'platform' => $platform ? ($platform === 'android' ? 'hongmeng' : 'android') : null,
+            'user_id' => 7, 'order_no' => 'request',
+            'member_price' => 6, 'member_type' => 'month', 'quantity' => 1,
+        ]);
+        foreach (['123', '456'] as $id) {
+            DB::table('app_payments')->insert([
+                'app_id' => 501, 'platform' => $platform ?? 'all', 'pay_channel' => 'alipay', 'pay_type' => 'app',
+                'mch_id' => $id, 'status' => true, 'pay_app_id' => 'client'.$id,
+                'support_version' => $id === '456' ? '5.0' : null,
+            ]);
+        }
+        $pay = \Mockery::mock('alias:Yansongda\Pay\Pay');
+        $client = \Mockery::mock('alias:Yansongda\Pay\Provider\Alipay');
+        $client->shouldReceive('app')->once()->withArgs(fn ($params) => (float) $params['total_amount'] === 6.0)->andReturn(new \GuzzleHttp\Psr7\Response(200, [], 'signed'));
+        $pay->shouldReceive('alipay')->once()
+            ->withArgs(fn ($config) => $config['alipay']['default']['app_id'] === 'client123')->andReturn($client);
+        $params = ['order_no' => 'request', 'order_type' => 'member', 'pay_channel' => 'alipay', 'pay_type' => 'app'];
+        if ($platform) {
+            $this->appHeaders['Platform'] = $platform;
+            DB::table('member_products')->where('id', 11)->update(['price' => 7]);
+            // 跨端商品现价为 7，仍按原订单 6 元付款。
+            DB::table('app_payments')->where('mch_id', '123')->update(['status' => false]);
+            $this->postJson('/api/payment/order', $params, $this->appHeaders)->assertJsonMissingPath('data.pay_string');
+            $this->assertDatabaseHas('member_orders', ['pay_type' => null]);
+            DB::table('app_payments')->where('mch_id', '123')->update(['status' => true]);
+        }
+        $this->postJson('/api/payment/channels', [], $this->appHeaders)
+            ->assertJsonCount(1, 'data')->assertJsonPath('data.0.pay_app_id', 'client123')
+            ->assertJsonMissingPath('data.0.app_secret');
+        $this->postJson('/api/payment/order', $params, $this->appHeaders)->assertJsonPath('data.pay_string', 'signed');
+        $this->assertDatabaseHas('member_orders', ['mch_id' => '123', 'pay_source' => 'app']);
+        app(PaymentService::class)->paySuccessful('request', 'txn', 6, [
+            'business_app_id' => 501, 'pay_channel' => 'alipay', 'pay_type' => 'app', 'mch_id' => '123',
+        ]);
+        $this->assertDatabaseHas('member_orders', ['pay_status' => 'paid', 'mch_id' => '123',
+            'platform' => $platform ? ($platform === 'android' ? 'hongmeng' : 'android') : null]);
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_switching_merchants_settles_only_the_first_successful_notification(bool $originalFirst): void
+    {
+        DB::table('member_orders')->insert([
+            'app_id' => 501, 'user_id' => 7, 'order_no' => 'race', 'member_price' => 6,
+            'member_type' => 'month', 'quantity' => 1,
+        ]);
+        $stale = MemberOrder::firstOrFail();
+        DB::enableQueryLog();
+        $stale->startPayment('alipay', 'app', '123');
+        $this->assertCount(1, DB::getQueryLog());
+        $this->assertStringStartsWith('update', strtolower(DB::getQueryLog()[0]['query']));
+        $pending = MemberOrder::firstOrFail();
+        DB::flushQueryLog();
+        $pending->startPayment('alipay', 'app', '123');
+        $this->assertSame([], DB::getQueryLog());
+        DB::disableQueryLog();
+        // 即使读取订单时尚未选择商户，待支付期间也允许切换到其他渠道。
+        $stale->startPayment('wechat', 'h5', '456');
+        $this->assertDatabaseHas('member_orders', ['mch_id' => '456', 'pay_source' => 'h5']);
+        $pending->refresh();
+        $a = ['business_app_id' => 501, 'pay_channel' => 'alipay', 'pay_type' => 'app', 'mch_id' => '123'];
+        $b = ['business_app_id' => 501, 'pay_channel' => 'wechat', 'pay_type' => 'h5', 'mch_id' => '456'];
+        if (!$originalFirst) {
+            [$a, $b] = [$b, $a];
+        }
+        $service = app(PaymentService::class);
+        Log::spy();
+        $service->paySuccessful('race', 'txn', 6, $a);
+        $expiry = User::find(7)->overdue_time;
+        $service->paySuccessful('race', 'txn', 6, $a);
+        try {
+            $service->paySuccessful('race', 'txn2', 6, $b);
+            $this->fail('第二笔成功流水须告警');
+        } catch (\App\Exceptions\ApiException $e) {
+            Log::shouldHaveReceived('critical')->once()->with('同一订单收到不同支付流水', \Mockery::type('array'));
+            $this->assertSame($expiry, User::find(7)->overdue_time);
+        }
+        try {
+            $pending->startPayment('alipay', 'h5', '123');
+            $this->fail('不能覆盖回调结果');
+        } catch (\App\Exceptions\ApiException $e) {
+            $this->assertDatabaseHas('member_orders', ['trade_no' => 'txn', 'mch_id' => $a['mch_id'], 'pay_status' => 'paid', 'pay_source' => $a['pay_type']]);
+        }
+    }
+
+    public function test_mini_prepay_only_reuses_a_merchant_selected_for_mini(): void
+    {
+        foreach (['123', '456'] as $merchant) {
+            DB::table('app_payments')->insert([
+                'app_id' => 501, 'pay_channel' => 'wechat', 'pay_type' => 'mini',
+                'mch_id' => $merchant, 'pay_app_id' => 'wx'.$merchant, 'status' => true,
+            ]);
+        }
+        $order = new MemberOrder(['app_id' => 501, 'mch_id' => '789', 'pay_type' => 'alipay', 'pay_source' => 'app']);
+        $this->assertSame('456', AppPayment::miniPrepayChannel($order)->mch_id);
+        $order->pay_type = 'wechat';
+        $order->pay_source = 'mini';
+        $order->mch_id = '123';
+        $this->assertSame('123', AppPayment::miniPrepayChannel($order)->mch_id);
+    }
+
+    public function test_wechat_contacts_rotate_independently_of_payment_channels(): void
+    {
+        (require database_path('migrations/2026_10_07_173700_create_app_pay_contacts_table.php'))->up();
+        // 不提供支付通道表，确保联系人支付不会查询它。
+        Schema::drop('app_payments');
+        foreach ([1, 2, 3, 4] as $id) {
+            DB::table('app_pay_contacts')->insert([
+                'id' => $id, 'name' => "客服$id", 'image' => "qr$id", 'is_enable' => $id !== 1,
+            ]);
+            DB::table('app_pay_contact_apps')->insert(['contact_id' => $id, 'app_id' => $id === 2 ? 502 : 501]);
+        }
+        DB::table('member_orders')->insert([
+            'app_id' => 501, 'user_id' => 7, 'order_no' => 'contact', 'member_price' => 6, 'mch_id' => '123',
+        ]);
+        $params = ['order_no' => 'contact', 'order_type' => 'member', 'pay_channel' => 'wechat', 'pay_type' => 'contact'];
+        foreach ([3, 4, 3] as $id) {
+            $this->postJson('/api/payment/order', $params, $this->appHeaders)
+                ->assertJsonPath('status', 200)->assertJsonPath('data.name', "客服$id")
+                ->assertJsonPath('data.image', "qr$id")->assertJsonPath('data.order_no', 'contact');
+        }
+        $this->assertDatabaseHas('member_orders', ['pay_source' => 'contact', 'mch_id' => '0', 'pay_status' => 'unpaid']);
+        $this->assertDatabaseHas('app_pay_contact_apps', ['contact_id' => 3, 'assign_count' => 2]);
+        DB::table('app_pay_contacts')->whereIn('id', [3, 4])->update(['is_enable' => 0]);
+        $this->postJson('/api/payment/order', $params, $this->appHeaders)
+            ->assertJsonPath('msg', '暂无可用的微信联系人')->assertJsonPath('data', null);
     }
 
     private function migrateVirtualPayments(): void
@@ -630,6 +954,7 @@ class WechatVirtualPayTest extends TestCase
             $table->id();
             $table->unsignedInteger('app_id');
             $table->boolean('is_del')->default(false);
+            $table->string('status')->default('1');
             $table->boolean('is_vip')->default(false);
             $table->unsignedInteger('vip_type')->default(0);
             $table->unsignedInteger('overdue_time')->default(0);

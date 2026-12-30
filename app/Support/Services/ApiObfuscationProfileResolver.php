@@ -17,7 +17,7 @@ class ApiObfuscationProfileResolver
         $profiles = config('api_obfuscation.profiles', []);
         $default = $profiles['default'] ?? [];
 
-        $appId = (string) (ClientRequestContext::appId($request) ?? '');
+        $appId = (string) (ClientRequestContext::rawAppId($request) ?? '');
         $packageName = (string) (ClientRequestContext::packageName($request) ?? '');
 
         $dbProfile = $this->resolveFromDatabase($appId, $packageName);
@@ -76,7 +76,8 @@ class ApiObfuscationProfileResolver
             $query = AppApiObfuscationProfile::query();
             if ($packageName !== '') {
                 $query->where('package_name', $packageName);
-            } else {
+            }
+            if ($appId !== '') {
                 $query->where('app_id', intval($appId));
             }
 
@@ -86,7 +87,7 @@ class ApiObfuscationProfileResolver
             }
 
             $profile = $row->toArray();
-            $profile['route_aliases'] = $this->buildRouteAliases(intval($row['app_id']), (string) $row['package_name']);
+            $profile['route_aliases'] = $this->buildRouteAliases((int) $row['id']);
             return $profile;
         });
     }
@@ -95,23 +96,11 @@ class ApiObfuscationProfileResolver
      * 运行时路由别名：启用中的别名 + 仍存在的公共 API。
      * 公共接口已删的行会被跳过，不会进网关转发表。
      */
-    private function buildRouteAliases(int $appId, string $packageName): array
+    private function buildRouteAliases(int $profileId): array
     {
-        $profileQuery = AppApiObfuscationProfile::query();
-        if ($packageName !== '') {
-            $profileQuery->where('package_name', $packageName);
-        } else {
-            $profileQuery->where('app_id', $appId);
-        }
-
-        $profile = $profileQuery->first();
-        if (!$profile) {
-            return [];
-        }
-
         $aliases = [];
         $rows = AppApiObfuscationAlias::query()
-            ->where('profile_id', $profile['id'])
+            ->where('profile_id', $profileId)
             ->where('is_enable', 1)
             ->with('apiInterface')
             ->get();

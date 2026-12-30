@@ -47,26 +47,17 @@ class AlipayAgreementService
      *
      * @throws ApiException
      */
-    public function appPay(MemberOrder $order): string
+    public function appPay(MemberOrder $order, ?AppPayment $payment = null): string
     {
         $product = $this->productFor($order);
         $rule = $this->periodRule($product);
         $renewalAmount = $this->renewalAmount($product);
         $this->assertAmounts((float) $order->member_price, $renewalAmount);
 
-        $payment = AppPayment::query()
-            ->where('pay_channel', Payment::PAY_CHANNEL_ALIPAY)
-            ->where('pay_type', Payment::PAY_TYPE_APP)
-            ->where('app_id', $order->app_id)
-            ->where('status', true)
-            ->first();
-        if (!$payment) {
-            throw new ApiException('支付宝配置信息获取失败');
-        }
-
+        $payment = $this->paymentChannel($order, $payment);
         $agreement = $this->pendingAgreement($order, $product, $payment, $rule, $renewalAmount);
         $notifyUrl = Payment::alipayNotifyUrl();
-        $client = Payment::getAlipayClientByType($order->app_id, Payment::PAY_TYPE_APP, $order->order_no);
+        $client = Payment::getAlipayClient($payment, $order->order_no);
 
         // 外层 product_code 必须是 App 支付的 QUICK_MSECURITY_PAY。
         // 商家扣款产品码 GENERAL_WITHHOLDING 只能放在 agreement_sign_params 里。
@@ -135,9 +126,15 @@ class AlipayAgreementService
             throw new ApiException('订单获取失败');
         }
 
-        $config = Payment::getAlipayConfigByType($order->pay_source ?: Payment::PAY_TYPE_APP, $order->app_id, $orderNo);
-        if (($payload['app_id'] ?? '') !== '' && ($payload['app_id'] ?? '') !== $config['app_id']) {
-            throw new ApiException('支付宝应用不匹配');
+        // 固定回调按支付宝 AppID 验签。同一 AppID 可能挂多个业务应用，入账必须用订单自己的支付配置。
+        $config = $this->paymentConfigFor($order, $orderNo);
+        if (($payload['app_id'] ?? '') !== '' && (string) $payload['app_id'] !== (string) $config['app_id']) {
+            Log::error('支付宝通知应用不匹配', [
+                'order_no' => $orderNo,
+                'expected_app_id' => $config['app_id'] ?? null,
+                'actual_app_id' => $payload['app_id'] ?? null,
+                'business_app_id' => $config['business_app_id'] ?? null,
+            ]);
         }
 
         $this->paymentService->paySuccessful(
@@ -245,6 +242,56 @@ class AlipayAgreementService
         if ($firstAmount + 0.00001 < $renewalAmount / 3) {
             throw new ApiException('首期支付金额不能低于续费金额的三分之一');
         }
+    }
+
+    /**
+     * 优先使用下单时选中的通道。续费和下单回退时，再按订单商户和业务应用查找。
+     *
+     * @throws ApiException
+     */
+    private function paymentChannel(MemberOrder $order, ?AppPayment $payment = null): AppPayment
+    {
+        if (!$payment) {
+            $query = AppPayment::query()->with('payment')
+                ->where('pay_channel', Payment::PAY_CHANNEL_ALIPAY)
+                ->where('pay_type', $order->pay_source ?: Payment::PAY_TYPE_APP)
+                ->where('app_id', $order->app_id);
+            if ($order->mch_id) {
+                $query->where('mch_id', $order->mch_id);
+            }
+            $payment = $query->orderByDesc('status')->orderByDesc('id')->first();
+        } elseif (!$payment->relationLoaded('payment')) {
+            $payment->load('payment');
+        }
+
+        if (!$payment || empty($payment->payment)) {
+            throw new ApiException('支付宝配置信息获取失败');
+        }
+
+        return $payment;
+    }
+
+    private function paymentById(int $paymentId): ?AppPayment
+    {
+        if ($paymentId <= 0) {
+            return null;
+        }
+
+        return AppPayment::query()->with('payment')->find($paymentId);
+    }
+
+    /**
+     * @throws ApiException
+     */
+    private function paymentConfigFor(MemberOrder $order, string $orderNo): array
+    {
+        $agreement = AlipayAgreement::query()
+            ->where('first_order_no', $orderNo)
+            ->orWhere('renew_order_no', $orderNo)
+            ->first();
+        $payment = $this->paymentChannel($order, $this->paymentById((int) ($agreement->payment_id ?? 0)));
+
+        return Payment::getAlipayConfigByPaymentId($payment->id);
     }
 
     /**
@@ -405,7 +452,8 @@ class AlipayAgreementService
             return;
         }
 
-        $client = Payment::getAlipayClientByType($agreement->app_id, Payment::PAY_TYPE_APP, $order->order_no);
+        $payment = $this->paymentChannel($firstOrder, $this->paymentById((int) $agreement->payment_id));
+        $client = Payment::getAlipayClient($payment, $order->order_no);
         $result = $client->pay([
             StartPlugin::class,
             AgreementPayPlugin::class,
@@ -432,7 +480,7 @@ class AlipayAgreementService
             $order->order_no,
             (string) ($result['trade_no'] ?? ''),
             $result['total_amount'] ?? $agreement->renewal_amount,
-            Payment::getAlipayConfigByType(Payment::PAY_TYPE_APP, $agreement->app_id, $order->order_no)
+            Payment::getAlipayConfigByPaymentId($payment->id)
         );
         $this->advanceAfterPaid($order->order_no);
     }

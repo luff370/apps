@@ -10,7 +10,36 @@ use Illuminate\Http\Request;
  */
 class ClientRequestContext
 {
+    /** 用户、档案和订单使用的业务 ID。例如合并生效后，10072 的请求归入 10027。 */
     public static function appId(?Request $request = null): ?string
+    {
+        $raw = self::rawAppId($request);
+        if ($raw === null || !ctype_digit($raw)) {
+            return null;
+        }
+        $id = (int) $raw;
+        if ($id <= 0 || (string) $id !== $raw) {
+            return null;
+        }
+        $mapping = config("app_legacy.mappings.$id");
+        $platform = AppIdentity::platform($id);
+        if ($platform === null) {
+            return $raw;
+        }
+        $package = self::packageName($request);
+        if ($package !== null) {
+            $expected = $mapping['package_name'] ?? \App\Models\SystemAppPlatform::query()
+                ->where('app_id', $id)->where('platform', $platform)->value('package_name');
+            if ($package !== $expected) {
+                return null;
+            }
+        }
+
+        return (string) ($mapping['app_id'] ?? $id);
+    }
+
+    /** 优先读取客户端原始 App-Id。仅传包名时还原旧 ID，供混淆和历史配置使用。 */
+    public static function rawAppId(?Request $request = null): ?string
     {
         $request = self::request($request);
         $header = self::trimmedHeader($request, 'App-Id');
@@ -20,7 +49,7 @@ class ClientRequestContext
 
         $id = AppPackageMap::idByPackage(self::packageName($request));
 
-        return $id ? (string) $id : null;
+        return $id ? (string) AppIdentity::protocolId($id, (string) self::packageName($request)) : null;
     }
 
     public static function uuid(?Request $request = null): ?string
@@ -60,8 +89,13 @@ class ClientRequestContext
         return self::trimmedHeader(self::request($request), 'Package-Name');
     }
 
+    /** 先按原始 ID 识别合并应用的平台，其余应用沿用请求头或设备信息。 */
     public static function platform(?Request $request = null): ?string
     {
+        $platform = AppIdentity::platform((int) self::rawAppId($request));
+        if ($platform !== null) {
+            return $platform;
+        }
         $value = self::headerThenProbe('Platform', 'platform', $request);
 
         return $value === null ? null : strtolower($value);

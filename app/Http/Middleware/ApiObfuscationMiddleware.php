@@ -184,7 +184,7 @@ class ApiObfuscationMiddleware
     {
         $ttl = (int) ($profile['security']['nonce_ttl_seconds'] ?? config('api_obfuscation.nonce_ttl_seconds', 300));
         $prefix = (string) config('api_obfuscation.nonce_cache_prefix', 'api_obf_nonce:');
-        $appId = ClientRequestContext::appId($request)
+        $appId = ClientRequestContext::rawAppId($request)
             ?: (string) $request->header('Package-Name', 'default');
         $cacheKey = $prefix . $appId . ':' . sha1($nonce);
 

@@ -69,6 +69,17 @@ class PaymentController extends Controller
             $data['sort'] = request()->has('sort') ? $data['sort'] : ($info['sort'] ?? 0);
             $data['status'] = request()->has('status') ? $data['status'] : ($info['status'] ?? 1);
         }
+        $platform = request()->input('platform', $info->platform ?? 'all');
+        if (!in_array($platform, ['all', ...array_keys(\App\Models\SystemApp::platformsMap())], true)) {
+            return $this->fail('支付平台无效');
+        }
+        // 虚拟支付每个应用仅一套配置，合并后也可以选择全部平台共用。
+        if (!$isVirtual && \App\Support\Services\AppIdentity::batch((int) $data['app_id']) && $platform === 'all') {
+            return $this->fail('合并应用请选择具体支付平台');
+        }
+        if (\Illuminate\Support\Facades\Schema::hasColumn('app_payments', 'platform')) {
+            $data['platform'] = $platform;
+        }
         $supportVersion = trim((string) $data['support_version']);
         if ($supportVersion !== '' && !preg_match('/^\d+(\.\d+){0,3}$/', $supportVersion)) {
             return $this->fail('支持版本格式不正确，例如 6.5 或 2.6.5');
@@ -136,7 +147,11 @@ class PaymentController extends Controller
     {
         $data = $this->service->getRow($id);
         if ($data?->pay_type === AppPayment::PayTypeMiniVirtual) {
-            $settings = $data->virtual_config ?? [];
+            try {
+                $settings = $this->service->virtualSettings($data);
+            } catch (\App\Exceptions\AdminException $e) {
+                return $this->success($data->toArray() + ['virtual_config_error' => $e->getMessage()]);
+            }
 
             return $this->success($data->toArray() + [
                 'virtual_offer_id' => $settings['offer_id'] ?? '',

@@ -249,16 +249,28 @@ class PayCallbackController extends Controller
         $wechat = Pay::wechat(Payment::tidyForPayConfig('wechat', $config));
         try {
             $data = $wechat->callback();                  // 自动验签并解析参数
-            // Log::info('WeChatNotify:', $data->toArray());
 
             $resource = $data['resource']['ciphertext'];
-            Log::info('微信支付回调数据', $resource);
 
             // 校验支付状态
             if ($resource['trade_state'] !== 'SUCCESS') {
                 Log::warning("微信支付状态异常：{$resource['trade_state']}");
 
                 return response()->json(['message' => 'Invalid trade_state'], 400);
+            }
+
+            // 微信验签后的身份差异暂时只记日志，需按通知配置和流水对账。业务应用及金额仍由入账服务校验。
+            $appId = $config['app_id'] ?: ($config['mini_app_id'] ?: $config['mp_app_id']);
+            if (!$appId || (string) ($resource['appid'] ?? '') !== (string) $appId
+                || (string) ($resource['mchid'] ?? '') !== (string) $config['mch_id']) {
+                Log::error('微信通知商户或应用不匹配', [
+                    'payment_id' => $id,
+                    'order_no' => $resource['out_trade_no'] ?? null,
+                    'expected_app_id' => $appId,
+                    'actual_app_id' => $resource['appid'] ?? null,
+                    'expected_mch_id' => $config['mch_id'] ?? null,
+                    'actual_mch_id' => $resource['mchid'] ?? null,
+                ]);
             }
 
             $orderNo = $resource['out_trade_no'];
@@ -309,6 +321,16 @@ class PayCallbackController extends Controller
                     Log::warning("支付宝支付状态异常：{$payload['trade_status']}");
 
                     return response()->json(['message' => 'Invalid trade_status'], 400);
+                }
+
+                // 支付宝 app_id 是第三方应用标识，差异仅告警。业务归属使用支付配置中的 business_app_id。
+                if (empty($config['app_id']) || (string) ($payload['app_id'] ?? '') !== (string) $config['app_id']) {
+                    Log::error('支付宝通知应用不匹配', [
+                        'payment_id' => $id,
+                        'order_no' => $payload['out_trade_no'] ?? null,
+                        'expected_app_id' => $config['app_id'] ?? null,
+                        'actual_app_id' => $payload['app_id'] ?? null,
+                    ]);
                 }
 
                 $this->service->paySuccessful($payload['out_trade_no'], $payload['trade_no'], $payload['total_amount'], $config);

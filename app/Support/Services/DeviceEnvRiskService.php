@@ -168,7 +168,7 @@ class DeviceEnvRiskService
         // 2. Device-Env 是每次请求携带的环境探针密文，只在这里解析成风控上下文。
         $packageName = (string) (ClientRequestContext::packageName($request) ?? '');
         // 密钥仍用 Package-Name + App-Id；新客户端不传 App-Id 时按包名映射。
-        $appId = (string) (ClientRequestContext::appId($request) ?? '');
+        $appId = (string) (ClientRequestContext::rawAppId($request) ?? '');
         $sealed = $this->sealedHeader($request, $packageName, $appId);
 
         if ($sealed === '') {

@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Models\UserProfile;
 use App\Services\Service;
 use App\Support\Services\ClientRequestContext;
+use App\Support\Services\AppIdentity;
 use App\Support\Services\FormBuilder as Form;
 use App\Support\Utils\Token;
 use DateTimeInterface;
@@ -322,9 +323,14 @@ class UserArchiveService extends Service
             return;
         }
 
+        $merged = AppIdentity::batch($appId);
+        if ($merged && ($uuid === '' || User::query()->where('app_id', $appId)
+            ->where('uuid', $uuid)->where('id', '<>', $userId)->exists())) {
+            return;
+        }
         $uuids = array_values(array_filter(array_unique([$uuid])));
         $userUuid = (string) User::query()->where('id', $userId)->value('uuid');
-        if ($userUuid !== '') {
+        if (!$merged && $userUuid !== '') {
             $uuids[] = $userUuid;
             $uuids = array_values(array_unique($uuids));
         }
@@ -351,6 +357,7 @@ class UserArchiveService extends Service
                     return $userId;
                 }
             } catch (\Throwable $e) {
+                throw new ApiException('登录失效，请重新登录');
             }
         }
 
@@ -361,6 +368,7 @@ class UserArchiveService extends Service
         return (int) User::query()
             ->where('app_id', $appId)
             ->where('uuid', $uuid)
+            ->when(AppIdentity::batch($appId), fn ($q) => $q->where('is_reg', 0)->where('is_del', 0)->where('status', '1'))
             ->orderByDesc('id')
             ->value('id');
     }
@@ -461,6 +469,9 @@ class UserArchiveService extends Service
             });
         } else {
             $query->where('uuid', $uuid);
+            if (AppIdentity::batch($appId)) {
+                $query->where(fn ($q) => $q->where('user_id', 0)->orWhereNull('user_id'));
+            }
         }
 
         return $query;
@@ -508,6 +519,7 @@ class UserArchiveService extends Service
         return User::query()
             ->where('app_id', $appId)
             ->where('uuid', $uuid)
+            ->when(AppIdentity::batch($appId), fn ($q) => $q->where('is_reg', 0)->where('is_del', 0)->where('status', '1'))
             ->orderByDesc('id')
             ->first();
     }
@@ -518,10 +530,10 @@ class UserArchiveService extends Service
         if (!$row) {
             throw new ApiException('档案不存在');
         }
-        if ($userId > 0 && (int) $row->user_id > 0 && (int) $row->user_id !== $userId) {
+        if ((int) $row->user_id > 0 && (int) $row->user_id !== $userId) {
             throw new ApiException('档案不存在');
         }
-        if ((int) $row->user_id <= 0 && (string) $row->uuid !== $uuid) {
+        if ((int) $row->user_id <= 0 && ($uuid === '' || (string) $row->uuid !== $uuid)) {
             throw new ApiException('档案不存在');
         }
 

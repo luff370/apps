@@ -92,6 +92,35 @@ class SystemApp extends Model
         'update_time',
     ];
 
+    public function platforms(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(SystemAppPlatform::class, 'app_id')->orderBy('id');
+    }
+
+    public static function planPlatform(int $appId): ?string
+    {
+        $app = self::query()->find($appId);
+        if (!$app || !in_array($app->platform, [self::PLATFORM_WEB, self::PLATFORM_MINI_PROGRAM], true)) {
+            return $app?->platform;
+        }
+        // Web 无任务和小程序专用渠道的限制只适用于单平台应用。
+        if (\Illuminate\Support\Facades\Schema::hasTable('system_app_platforms') && $app->platforms()->count() > 1) {
+            return null;
+        }
+
+        return $app->platform;
+    }
+
+    public function planChannels(): array
+    {
+        $codes = $this->platforms->pluck('platform')->all() ?: [$this->platform];
+        $channels = [];
+        foreach ($codes as $code) {
+            $channels += self::versionPlanChannels($code);
+        }
+        return $channels;
+    }
+
     public static function normalizeIds(mixed $ids): array
     {
         $appIds = [];

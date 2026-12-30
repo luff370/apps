@@ -3,6 +3,8 @@
 namespace App\Services\Statistics;
 
 use App\Models\SystemApp;
+use App\Models\SystemAppPlatform;
+use Illuminate\Support\Facades\Schema;
 use Carbon\Carbon;
 use Carbon\CarbonPeriod;
 use Illuminate\Support\Facades\DB;
@@ -25,22 +27,18 @@ class UmengStatsSyncService
     {
         $start = $start->copy()->startOfDay();
         $end = $end->copy()->startOfDay();
-        $apps = SystemApp::query()
-            ->where('is_del', 0)
-            ->where('umeng_app_key', '!=', '')
-            ->when($appId > 0, fn ($query) => $query->where('id', $appId))
-            ->get(['id', 'name', 'umeng_app_key']);
+        $apps = $this->platformApps($appId)
+            ->filter(fn ($app) => trim((string) $app->umeng_app_key) !== '')
+            ->groupBy('id');
 
         $rows = 0;
         $errors = [];
         $warnings = [];
-        foreach ($apps as $app) {
-            $appKey = trim((string) $app->umeng_app_key);
-            if ($appKey === '') {
-                continue;
-            }
+        foreach ($apps as $platforms) {
+            $app = $platforms->first();
+            $keys = $platforms->pluck('umeng_app_key')->map(fn ($key) => trim($key))->unique()->all();
             try {
-                [$written, $appWarnings] = $this->syncApp((int) $app->id, $appKey, $start, $end);
+                [$written, $appWarnings] = $this->syncApp((int) $app->id, $keys, $start, $end);
                 $rows += $written;
                 foreach ($appWarnings as $warning) {
                     $warnings[] = trim($app->name . '：' . $warning);
@@ -51,6 +49,25 @@ class UmengStatsSyncService
         }
 
         return ['apps' => $apps->count(), 'rows' => $rows, 'errors' => $errors, 'warnings' => $warnings];
+    }
+
+    private function platformApps(int $appId = 0): \Illuminate\Support\Collection
+    {
+        $query = SystemApp::query()->where('is_del', 0)
+            ->when($appId > 0, fn ($q) => $q->where('id', $appId));
+        if (!Schema::hasTable('system_app_platforms')) {
+            return $query->get();
+        }
+        return $query->with('platforms:id,app_id,platform,umeng_app_key')->get()
+            ->flatMap(function ($app) {
+                return $app->platforms->map(fn ($platform) => (object) [
+                    'id' => $app->id,
+                    'name' => $app->name,
+                    'platform' => $platform->platform,
+                    'platform_id' => $platform->id,
+                    'umeng_app_key' => $platform->umeng_app_key,
+                ]);
+            });
     }
 
     public function normalizeChannel(string $channel): string
@@ -95,7 +112,7 @@ class UmengStatsSyncService
     public function bindApps(): array
     {
         $localGroups = [];
-        $locals = SystemApp::query()->where('is_del', 0)->get(['id', 'name', 'platform', 'umeng_app_key']);
+        $locals = $this->platformApps();
         foreach ($locals as $app) {
             $localGroups[$this->appMatchKey((string) $app->name, (string) $app->platform)][] = $app;
         }
@@ -143,10 +160,22 @@ class UmengStatsSyncService
                 continue;
             }
 
-            DB::table('system_apps')->where('id', $local->id)->update([
-                'umeng_app_key' => $remote['appkey'],
-                'update_time' => time(),
-            ]);
+            $updated = DB::transaction(function () use ($local, $remote) {
+                $app = DB::table('system_apps')->where('id', $local->id)->lockForUpdate()->first();
+                $values = ['umeng_app_key' => $remote['appkey'], 'update_time' => time()];
+                if (isset($local->platform_id)) {
+                    $changed = DB::table('system_app_platforms')->where('id', $local->platform_id)
+                        ->where('umeng_app_key', '')->update($values);
+                    if (!$changed || $app->platform !== $local->platform) {
+                        return $changed;
+                    }
+                }
+                return DB::table('system_apps')->where('id', $local->id)->where('umeng_app_key', '')->update($values);
+            });
+            if (!$updated) {
+                continue;
+            }
+            SystemAppPlatform::forgetCache($local->id);
             $bound[] = [
                 'id' => (int) $local->id,
                 'name' => (string) $local->name,
@@ -242,28 +271,46 @@ class UmengStatsSyncService
     /**
      * @return array{0:int,1:array<int,string>}
      */
-    private function syncApp(int $appId, string $appKey, Carbon $start, Carbon $end): array
+    private function syncApp(int $appId, array $appKeys, Carbon $start, Carbon $end): array
     {
         $this->unmappedChannels = [];
-        $bucket = [];
-        foreach ($this->chunks($start, $end) as [$chunkStart, $chunkEnd]) {
-            $this->mergeTrend($bucket, $appKey, $chunkStart, $chunkEnd);
-        }
-
         $warnings = [];
-        foreach (CarbonPeriod::create($start, $end) as $date) {
-            $day = $date->toDateString();
-            try {
-                $this->mergeDaily($bucket, $appKey, $day);
-            } catch (Throwable $exception) {
-                $warnings[] = $day . ' 应用合计明细未写入：' . $exception->getMessage();
+        $totals = [];
+        foreach ($appKeys as $appKey) {
+            $bucket = [];
+            foreach ($this->chunks($start, $end) as [$chunkStart, $chunkEnd]) {
+                $this->mergeTrend($bucket, $appKey, $chunkStart, $chunkEnd);
             }
-            try {
-                $this->mergeChannels($bucket, $appKey, $day);
-            } catch (Throwable $exception) {
-                $warnings[] = $day . ' 渠道数据未写入：' . $exception->getMessage();
+
+            foreach (CarbonPeriod::create($start, $end) as $date) {
+                $day = $date->toDateString();
+                try {
+                    $this->mergeDaily($bucket, $appKey, $day);
+                } catch (Throwable $exception) {
+                    if (count($appKeys) > 1) {
+                        throw $exception;
+                    }
+                    $warnings[] = $day . ' 应用合计明细未写入：' . $exception->getMessage();
+                }
+                try {
+                    $this->mergeChannels($bucket, $appKey, $day);
+                } catch (Throwable $exception) {
+                    if (count($appKeys) > 1) {
+                        throw $exception;
+                    }
+                    $warnings[] = $day . ' 渠道数据未写入：' . $exception->getMessage();
+                }
+            }
+
+            // 同一应用的多个平台按去重后的 AppKey 合计，避免后写入的平台覆盖前一个。
+            foreach ($bucket as $key => $metrics) {
+                $totals[$key] ??= $this->blankMetrics();
+                foreach ($metrics as $field => $value) {
+                    $totals[$key][$field] += $value;
+                }
             }
         }
+        $bucket = $totals;
 
         $now = now()->toDateTimeString();
         $written = 0;

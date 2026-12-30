@@ -79,7 +79,7 @@ class DeviceEnvRiskMiddleware
     private function hasAliasedDeviceEnv(Request $request): bool
     {
         $packageName = (string) (ClientRequestContext::packageName($request) ?? '');
-        $appId = (string) (ClientRequestContext::appId($request) ?? '');
+        $appId = (string) (ClientRequestContext::rawAppId($request) ?? '');
         if ($packageName === '' || $appId === '' || !is_numeric($appId)) {
             return false;
         }

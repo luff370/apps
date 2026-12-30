@@ -9,7 +9,7 @@ class RebuildAppPackageMap extends Command
 {
     protected $signature = 'app:rebuild-package-map';
 
-    protected $description = '根据 system_apps 重写 config/app_package_map.php 包名到应用 ID 映射';
+    protected $description = '根据应用平台配置重写 config/app_package_map.php 包名到应用 ID 映射';
 
     public function handle(): int
     {

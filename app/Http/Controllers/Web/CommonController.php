@@ -23,6 +23,10 @@ class CommonController extends Controller
 
     public function appAgreement($type, $appId, $platform)
     {
+        if (config("app_legacy.mappings.$appId") && \App\Support\Services\AppIdentity::batch((int) $appId)) {
+            $appId = config("app_legacy.mappings.$appId.app_id");
+            $platform = 'hongmeng';
+        }
         $agreements = AppAgreement::query()
             ->where('app_id', $appId)
             ->where('type', $type)

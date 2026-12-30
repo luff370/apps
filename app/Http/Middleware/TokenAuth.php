@@ -18,7 +18,6 @@ class TokenAuth
     public function handle(Request $request, \Closure $next)
     {
         $token = ClientRequestContext::token($request);
-        logger()->info('-----token----' . $token, $request->all());
         if (empty($token)) {
             return $this->failed('登录失效,无有效token参数', FoundationResponse::HTTP_UNAUTHORIZED);
         }
