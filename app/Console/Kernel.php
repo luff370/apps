@@ -18,6 +18,9 @@ class Kernel extends ConsoleKernel
         // 友盟日统计有延迟，每小时补拉昨天和今天
         $schedule->command('umeng:sync-stats')->hourly()->withoutOverlapping(50);
 
+        // GroMore 当日走小时级预估，历史走天级日报，并回补最近两天
+        $schedule->command('gromore:sync-revenue')->hourly()->withoutOverlapping(50);
+
         // 每天 8:00 12:00 21:00 执行违章举报内容审核操作
         $schedule->command('app:traffic-audit-successful')->dailyAt('08:00');
         $schedule->command('app:traffic-audit-failed')->dailyAt('08:30');

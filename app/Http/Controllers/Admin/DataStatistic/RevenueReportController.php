@@ -40,13 +40,15 @@ class RevenueReportController extends Controller
     }
 
     /**
-     * 标记报表重新采集，供前端“重新采集”按钮触发补数。
-     *
-     * 当前接口先把广告收益日报状态置为采集中，真正的拉取平台数据可由后续采集任务消费该状态。
+     * 重新采集指定日期和应用的 GroMore 广告收益。
      */
     public function recollect(Request $request, OperationStatisticsService $service): JsonResponse
     {
-        return $this->success($service->markRecollect($request->only(['date', 'app_id'])));
+        try {
+            return $this->success($service->markRecollect($request->only(['date', 'app_id'])));
+        } catch (\Throwable $exception) {
+            return $this->fail($exception->getMessage());
+        }
     }
 
     /**

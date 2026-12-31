@@ -286,7 +286,7 @@ class OperationStatisticsService
     }
 
     /**
-     * 重新采集先把目标广告收益日报标为采集中，后续采集任务可按该状态补数。
+     * 重新采集会立刻向 GroMore 补拉指定日期和应用的广告收益。
      */
     public function markRecollect(array $data): array
     {
@@ -302,7 +302,19 @@ class OperationStatisticsService
                 'collected_at' => now(),
             ]);
 
-        return ['date' => $date->format('Y-m-d'), 'app_id' => $appId, 'status' => AppAdRevenueDaily::STATUS_COLLECTING];
+        $sync = app(GroMoreRevenueSyncService::class)->sync($date, $date, $appId);
+        $status = $sync['errors'] === []
+            ? AppAdRevenueDaily::STATUS_COMPLETED
+            : AppAdRevenueDaily::STATUS_FAILED;
+
+        return [
+            'date' => $date->format('Y-m-d'),
+            'app_id' => $appId,
+            'status' => $status,
+            'rows' => $sync['rows'],
+            'errors' => $sync['errors'],
+            'warnings' => $sync['warnings'],
+        ];
     }
 
     /**
