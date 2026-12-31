@@ -101,13 +101,19 @@ class VersionPlanService extends Service
     }
 
     /**
-     * 首页待办包含当前管理员负责的开发中和待上架计划。
+     * 首页待办按当前管理员在计划中的职责和计划状态筛选。
      */
     public function todoPlansForAdmin(array $admin): array
     {
-        $query = AppVersionPlan::query();
-        $this->filterByOwners($query, FormOptions::adminOwnerLabels($admin));
-        $plans = $query
+        $labels = FormOptions::adminOwnerLabels($admin);
+        $plans = AppVersionPlan::query()
+            ->where(fn(Builder $plan) => $plan
+                ->where(fn(Builder $development) => $development
+                    ->where('status', '开发中')
+                    ->whereIn('developer_name', $labels))
+                ->orWhere(fn(Builder $operation) => $operation
+                    ->whereIn('status', ['待上架', '审核中', '部分完成'])
+                    ->whereIn('operator_name', $labels)))
             ->orderByDesc('updated_at')
             ->orderByDesc('id')
             ->get();
@@ -121,7 +127,7 @@ class VersionPlanService extends Service
         foreach ($plans as $plan) {
             $status = $this->normalizePlanStatus((string)$plan->status);
             $appId = (int)$plan->app_id;
-            if (!in_array($status, ['开发中', '待上架'], true) || !isset($appNames[$appId])) {
+            if (!isset($appNames[$appId])) {
                 continue;
             }
             $list[] = [

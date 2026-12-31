@@ -45,7 +45,7 @@ class VersionPlanController extends Controller
     }
 
     /**
-     * 当前管理员在开发中、待上架计划里的待办，供首页滚动提醒使用。
+     * 当前管理员按开发或运营职责匹配的计划待办，供首页提醒使用。
      */
     public function todos()
     {

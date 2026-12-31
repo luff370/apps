@@ -153,7 +153,7 @@ class VersionPlanAuditCacheTest extends TestCase
         $plans->savePlan(10077, $form + ['remark' => '<img src="' . $unused . '">'], $draft);
     }
 
-    public function test_todo_plans_keep_only_my_developing_and_pending_plans(): void
+    public function test_todo_plans_match_the_current_admin_role_and_plan_status(): void
     {
         DB::table('system_apps')->insert([
             ['id' => 1, 'is_del' => 0, 'name' => '应用甲'],
@@ -180,23 +180,43 @@ class VersionPlanAuditCacheTest extends TestCase
             'plan_id' => $operatorOwned->id, 'market_channel' => 'ios', 'version' => '3.0.0',
             'status' => '待提交',
         ]);
+        $operatorReview = AppVersionPlan::query()->create([
+            'app_id' => 2, 'title' => '审核计划', 'version' => '3.1.0', 'status' => '审核中',
+            'developer_name' => '李四', 'operator_name' => 'zhang',
+        ]);
+        $legacyPending = AppVersionPlan::query()->create([
+            'app_id' => 1, 'title' => '旧待上架计划', 'version' => '1.3.0', 'status' => '部分完成',
+            'developer_name' => '张三', 'operator_name' => '张三',
+        ]);
+        foreach ([
+            ['开发中', '李四', '张三'],
+            ['待上架', '张三', '李四'],
+            ['审核中', '张三', '李四'],
+            ['审核中', '李四', '王五'],
+        ] as [$status, $developer, $operator]) {
+            AppVersionPlan::query()->create([
+                'app_id' => 1, 'title' => '不属于当前待办', 'version' => '1.4.0', 'status' => $status,
+                'developer_name' => $developer, 'operator_name' => $operator,
+            ]);
+        }
         AppVersionPlan::query()->create([
             'app_id' => 3, 'title' => '已删除应用', 'version' => '9.0.0', 'status' => '开发中',
             'developer_name' => '张三', 'remark' => '应用已删',
         ]);
 
-        $list = app(VersionPlanService::class)->todoPlansForAdmin([
+        $service = app(VersionPlanService::class);
+        $list = $service->todoPlansForAdmin([
             'real_name' => '张三',
             'account' => 'zhang',
         ]);
 
-        $this->assertSame([$operatorOwned->id, $mine->id], array_column($list, 'id'));
-        $this->assertSame('应用乙', $list[0]['app_name']);
-        $this->assertSame('待上架', $list[0]['status']);
-        $this->assertSame('3.0.0', $list[0]['version']);
-        $this->assertSame('我负责运营', $list[0]['remark']);
-        $this->assertSame('应用甲', $list[1]['app_name']);
-        $this->assertSame('开发中', $list[1]['status']);
+        $this->assertSame([$legacyPending->id, $operatorReview->id, $operatorOwned->id, $mine->id], array_column($list, 'id'));
+        $this->assertSame(['待上架', '审核中', '待上架', '开发中'], array_column($list, 'status'));
+        $this->assertSame('应用乙', $list[2]['app_name']);
+        $this->assertSame('3.0.0', $list[2]['version']);
+        $this->assertSame('我负责运营', $list[2]['remark']);
+        $this->assertSame('应用甲', $list[3]['app_name']);
+        $this->assertSame([], $service->todoPlansForAdmin([]));
     }
 
     public function test_task_list_backfills_legacy_owners_and_filters_either_role(): void
