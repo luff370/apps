@@ -416,7 +416,7 @@ current_time=2022-01-06 16:10:54&role_id=459&sign_type=MD5&user_id=459&version=2
 | `success_count` | `ret_cnt` |
 | `show_count` | `imp_cnt` |
 | `click_count` | `clk_cnt` |
-| `ad_revenue` | 先用预估 `revenue`；联盟回传齐全后再用 `api_revenue` 校准。同一笔只计一次 |
+| `ad_revenue` | `api_revenue` 大于 0 时用联盟回传收益，否则回退预估 `revenue`。同一笔只计一次 |
 
 建议同步节奏，与现有交接指南一致：
 
@@ -457,30 +457,33 @@ function gromoreSign(array $params, string $securityKey): string
 
 ## 10. 当前缺口
 
-核对日期 2026-12-31。接口文档和拉数代码已经具备，运营首页、营收报表要出现真实广告收益，还缺下面这些资料和配置。凭证只写配置名，不写具体值。
+核对日期 2027-01-01。报表凭证已写入本地 `.env`，已映射应用可以真实拉数。凭证只写配置名，不写具体值。
 
 ### 10.1 已经具备
 
 | 项目 | 状态 |
 | --- | --- |
 | 天级 / 小时级数据 API 文档、公共鉴权 | 已整理到本文 |
+| 报表凭证 | 本地 `.env` 已配置 `GROMORE_USER_ID`、`GROMORE_ROLE_ID`、`GROMORE_SECURITY_KEY`。主账号下 Role ID 与 User ID 相同 |
 | 拉数命令 `gromore:sync-revenue` | 已实现。今天走小时级，历史走天级 |
 | 定时任务 | 每小时补最近两天 |
 | 营收报表「重新采集」 | 会立刻补拉指定日期和应用 |
 | 首页排行、营收报表读数 | 已读 `app_ad_revenue_daily` |
+| 真实试拉 | 2026-12-25 至 2026-12-31 已写入已映射应用收益 |
 
-### 10.2 真实拉数还缺
+收益口径：`api_revenue > 0` 时用联盟回传收益；否则回退预估 `revenue`。昨天的天级接口里 `api_revenue` 可能仍是 0，这时日报会记预估收益，状态为部分缺失，说明写成「API收益待回传」。
+
+### 10.2 还缺什么
 
 | 缺口 | 现状 | 补齐方式 |
 | --- | --- | --- |
-| 报表 User ID | `.env` 未配置 `GROMORE_USER_ID` | 从穿山甲账号信息核对后写入服务器环境变量 |
-| 报表 Role ID | `.env` 未配置 `GROMORE_ROLE_ID` | 从聚合报表卡片核对后写入服务器环境变量 |
-| 报表 Security Key | `.env` 未配置 `GROMORE_SECURITY_KEY` | 从聚合报表「查看 security-key」获取后写入服务器环境变量。不要填进应用侧 `gromore_app_key` |
 | 应用映射 | 89 个应用里只有 3 个填了 `gromore_app_id`，其余 86 个为空 | 在应用编辑页补 GroMore 应用 ID |
 | 平台表映射 | `system_app_platforms.gromore_app_id` 全部为空 | 多端应用按系统分别填写；当前拉数会回退读取主表 `system_apps.gromore_app_id` |
-| 验收样本 | 还没有一份有收入日期的 GroMore 收益报表 | 导出或截图同一天、同一应用的展示、点击、预估收益、收益 API、合计、时区、币种 |
-| 子账号权限 | 未实测 | 确认 Role ID 能查看目标应用，且有 `ecpm`、`revenue` 权限，否则会返回 118 / 119 |
-| 服务器出口 IP | 未确认平台是否要求白名单 | 若试拉返回无访问权限，再由运维核对出口 IP |
+| 账号下未匹配的 GroMore 应用 | 2026-12-30 报表还能看到 `5939808`、`5953661`，本地没有对应 `gromore_app_id` | 到 GroMore 应用管理核对这些应用 ID 属于哪个后台 APP |
+| 验收样本 | 还没有一份导出的 GroMore 收益报表 | 导出同一天、同一应用的展示、点击、预估收益、收益 API、合计、时区、币种，和后台数字核对 |
+| 当天小时数据 | 小时级数据期望最多延迟 2 小时。2027-01-01 刚过零点时当天仍无收益 | 等小时数据产出后，由每小时任务或手工命令补拉 |
+| 定时任务是否在跑 | 代码已挂 `schedule`，本机是否执行 `schedule:run` 未确认 | 确认服务器 crontab 每分钟执行 `php artisan schedule:run` |
+| 后台页面核对 | 本地后台需要登录，这次用服务层核对了营收报表数字 | 登录后台后看首页排行和营收报表 |
 
 当前已映射应用：
 
@@ -490,9 +493,7 @@ function gromoreSign(array $params, string $securityKey): string
 | 10060 | 宫神星 | 5939812 |
 | 10080 | 国际象棋单机-鸿蒙 | 5943966 |
 
-营收报表示例日期 2026-12-30 里，随手拍1、全能调音器-iOS、复学宝典-iOS、小喵补光灯都还没有 GroMore 应用 ID。这些应用即使凭证配好，也不会进入拉数。
-
-当前真实拉数结果：`app_ad_revenue_daily` 仍为 0 行。执行 `php artisan gromore:sync-revenue --start=2026-12-30 --end=2026-12-30` 会停在「未配置 GroMore 报表 User ID、Role ID 或 Security Key」。
+营收报表示例日期 2026-12-30 里，随手拍1、全能调音器-iOS、复学宝典-iOS、小喵补光灯都还没有 GroMore 应用 ID。这些应用不会进入拉数。
 
 ### 10.3 文档整理时仍未完整捕获的内容
 
@@ -503,9 +504,9 @@ function gromoreSign(array $params, string $securityKey): string
 - 天级请求表本次整理未列出 `time_zone`。
 - `id=62` 管理 API 只整理了目录，正文接口未展开。第一期拉收益不依赖这些接口。
 
-### 10.4 凭证配好后的试拉顺序
+### 10.4 日常补数
 
-1. 在服务器环境变量写入 `GROMORE_USER_ID`、`GROMORE_ROLE_ID`、`GROMORE_SECURITY_KEY`。
-2. 先对已映射应用试拉一个有收入的历史日，例如 `php artisan gromore:sync-revenue --start=2026-12-29 --end=2026-12-29 --app=10016`。
-3. 核对营收报表和首页排行是否出现该应用广告收益。
-4. 再补其余应用的 GroMore 应用 ID，并扩大同步范围。
+1. 手工补拉：`php artisan gromore:sync-revenue --start=2026-12-30 --end=2026-12-31`
+2. 单应用补拉：加上 `--app=10016`
+3. 营收报表点「重新采集」会补拉该日该应用
+4. 其余应用补上 GroMore 应用 ID 后，再扩大同步范围

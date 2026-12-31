@@ -143,6 +143,41 @@ class GroMoreRevenueSyncTest extends TestCase
         $this->assertEquals(1.50, AppAdRevenueDaily::query()->sum('ad_revenue'));
     }
 
+    public function test_daily_sync_falls_back_to_estimated_revenue_when_api_revenue_is_zero(): void
+    {
+        Http::fake([
+            'https://www.csjplatform.com/*' => Http::response([
+                'code' => '100',
+                'data' => [
+                    'has_next' => 0,
+                    'report_list' => [[
+                        'site_id' => '5832000',
+                        'ad_unit_id' => 'slot-1',
+                        'ad_unit_type' => '3',
+                        'req_cnt' => '10',
+                        'ret_cnt' => '8',
+                        'imp_cnt' => '6',
+                        'clk_cnt' => '1',
+                        'revenue' => '0.47',
+                        'api_revenue' => '0',
+                    ]],
+                ],
+            ]),
+        ]);
+
+        $result = app(GroMoreRevenueSyncService::class)->sync(
+            Carbon::parse('2026-12-30'),
+            Carbon::parse('2026-12-30'),
+            10016
+        );
+
+        $this->assertSame([], $result['errors']);
+        $row = AppAdRevenueDaily::query()->first();
+        $this->assertEquals(0.47, $row->ad_revenue);
+        $this->assertSame(AppAdRevenueDaily::STATUS_PARTIAL, $row->data_status);
+        $this->assertSame('天级日报，预估收益，API收益待回传', $row->collect_message);
+    }
+
     public function test_today_sync_uses_hourly_report(): void
     {
         Http::fake(function ($request) {

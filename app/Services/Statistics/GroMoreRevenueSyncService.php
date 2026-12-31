@@ -197,7 +197,7 @@ class GroMoreRevenueSyncService
                 'show_count' => 0,
                 'click_count' => 0,
                 'ad_revenue' => 0.0,
-                'revenue_source' => 'estimate',
+                'revenue_source' => 'api',
             ];
 
             $slots[$key]['request_count'] += (int) ($item['req_cnt'] ?? 0);
@@ -207,8 +207,8 @@ class GroMoreRevenueSyncService
 
             [$revenue, $source] = $this->pickRevenue($item);
             $slots[$key]['ad_revenue'] += $revenue;
-            if ($source === 'api') {
-                $slots[$key]['revenue_source'] = 'api';
+            if ($source === 'estimate') {
+                $slots[$key]['revenue_source'] = 'estimate';
             }
         }
 
@@ -221,11 +221,16 @@ class GroMoreRevenueSyncService
      */
     private function pickRevenue(array $item): array
     {
-        if (array_key_exists('api_revenue', $item) && $item['api_revenue'] !== '' && $item['api_revenue'] !== null) {
-            return [(float) $item['api_revenue'], 'api'];
+        $estimate = (float) ($item['revenue'] ?? 0);
+        $hasApi = array_key_exists('api_revenue', $item) && $item['api_revenue'] !== '' && $item['api_revenue'] !== null;
+        $apiRevenue = $hasApi ? (float) $item['api_revenue'] : 0.0;
+
+        // 联盟 API 收益尚未回传时，天级接口会给出 api_revenue=0，这时先用预估收益。
+        if ($apiRevenue > 0) {
+            return [$apiRevenue, 'api'];
         }
 
-        return [(float) ($item['revenue'] ?? 0), 'estimate'];
+        return [$estimate, 'estimate'];
     }
 
     /**
@@ -257,6 +262,13 @@ class GroMoreRevenueSyncService
             if ($slot['slot_id'] === '' && (float) $slot['ad_revenue'] == 0.0 && (int) $slot['show_count'] === 0) {
                 $message = '当日无报表数据';
             }
+            $status = AppAdRevenueDaily::STATUS_COMPLETED;
+            if ($message === '当日无报表数据') {
+                $status = AppAdRevenueDaily::STATUS_PARTIAL;
+            } elseif (!$hourly && $slot['revenue_source'] !== 'api' && ((float) $slot['ad_revenue'] > 0 || (int) $slot['show_count'] > 0)) {
+                $status = AppAdRevenueDaily::STATUS_PARTIAL;
+                $message .= '，API收益待回传';
+            }
 
             AppAdRevenueDaily::query()->updateOrCreate(
                 [
@@ -274,9 +286,7 @@ class GroMoreRevenueSyncService
                     'show_count' => (int) $slot['show_count'],
                     'click_count' => (int) $slot['click_count'],
                     'ad_revenue' => round((float) $slot['ad_revenue'], 2),
-                    'data_status' => $message === '当日无报表数据'
-                        ? AppAdRevenueDaily::STATUS_PARTIAL
-                        : AppAdRevenueDaily::STATUS_COMPLETED,
+                    'data_status' => $status,
                     'collect_message' => $message,
                     'collected_at' => $now,
                 ]
