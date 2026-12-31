@@ -3,6 +3,7 @@
 namespace App\Support\Services;
 
 use App\Models\AppAdvertisement;
+use App\Models\SystemApp;
 
 class Advertisement
 {
@@ -43,20 +44,30 @@ class Advertisement
             return [];
         }
 
+        $channel = (string)$channel;
+        $aliases = SystemApp::marketChannelAliases($channel);
         $data = [];
-        $configs = collect($configs)->groupBy('type')->all();
-        foreach ($configs as $key => $items) {
+        foreach (collect($configs)->groupBy('type') as $items) {
+            $single = $shared = $all = null;
             foreach ($items as $item) {
-                if ($item['market_channel'] == $channel) {
-                    $data[$key] = $item;
+                $markets = (string)$item['market_channel'];
+                if ($markets === $channel && !str_contains($markets, ',')) {
+                    $single = $item;
+                } elseif ($markets === 'all') {
+                    $all ??= $item;
+                } elseif (array_intersect($aliases, AppAdvertisement::marketChannelList($markets))) {
+                    $shared = array_replace($item, ['market_channel' => $channel]);
                 }
-                if ($item['market_channel'] == 'all' && empty($data[$key])) {
-                    $data[$key] = $item;
-                }
+            }
+
+            // 单渠道精确匹配优先，其次匹配共用渠道或别名，最后使用全部渠道。
+            $config = $single ?? $shared ?? $all;
+            if ($config !== null) {
+                $data[] = $config;
             }
         }
 
-        return array_values($data);
+        return $data;
     }
 
 }

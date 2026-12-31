@@ -28,6 +28,10 @@ class AdvertisementService extends Service
      */
     public function save($data)
     {
+        if (array_key_exists('market_channel', $data)) {
+            $data['market_channel'] = $this->normalizeMarketChannels($data['market_channel']);
+        }
+
         if (!empty($data['id'])) {
             $info = $this->getRow($data['id']);
             if (empty($info)) {
@@ -40,13 +44,43 @@ class AdvertisementService extends Service
         return $this->dao->newQuery()->create($data);
     }
 
+    private function normalizeMarketChannels(mixed $value): string
+    {
+        $selected = is_string($value) || is_int($value) ? explode(',', (string)$value) : $value;
+        if (!is_array($selected) || $selected === [] || !array_is_list($selected)) {
+            throw new AdminException('请至少勾选一个应用市场渠道');
+        }
+
+        $channels = [];
+        foreach ($selected as $channel) {
+            if (!is_string($channel) || trim($channel) === '' || str_contains($channel, ',')) {
+                throw new AdminException('应用市场渠道格式有误');
+            }
+            $channels[] = trim($channel);
+        }
+
+        $channels = array_values(array_unique($channels));
+        if (in_array('all', $channels, true) && count($channels) > 1) {
+            throw new AdminException('全部渠道不能和指定渠道同时提交');
+        }
+
+        $value = implode(',', $channels);
+        if (mb_strlen($value) > 255) {
+            throw new AdminException('应用市场渠道配置过长');
+        }
+
+        return $value;
+    }
+
     public function tidyListData($list)
     {
         $typesMap = AppAdvertisement::typesMap();
-        $channelsMap = SystemApp::marketChannelsMap();
         foreach ($list as &$item) {
             $item['type_name'] = $typesMap[$item['type']] ?? '';
-            $item['market_channel'] = $channelsMap[$item['market_channel']] ?? '全部';
+            $value = (string)$item['market_channel'];
+            $item['market_channel'] = $value === 'all'
+                ? '全部'
+                : implode('、', array_map([SystemApp::class, 'marketChannelDisplayName'], AppAdvertisement::marketChannelList($value)));
         }
 
         return $list;

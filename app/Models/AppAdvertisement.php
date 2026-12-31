@@ -63,6 +63,11 @@ class AppAdvertisement extends Model
 
     const TypeBanner = 6;
 
+    public static function marketChannelList(string $value): array
+    {
+        return array_values(array_filter(array_map('trim', explode(',', $value)), fn (string $channel) => $channel !== ''));
+    }
+
     public static function typesMap()
     {
         return [
